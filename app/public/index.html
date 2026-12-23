@@ -4,41 +4,30 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Path Visualizer</title>
-  <link rel="icon" href="data:,">
+  <link rel="icon" href="icon.svg">
   <link rel="stylesheet" href="style.css">
 </head>
 <body>
   <header class="top">
-    <div class="brand"><strong>Path Visualizer</strong><button id="project" type="button" class="link"></button></div>
+    <div class="brand"><img id="logo" src="icon.svg" alt="" width="30" height="30"><strong id="app-name">Path Visualizer</strong><button id="project" type="button" class="link"></button>
+      <button id="back" type="button" class="icon" title="All autos" aria-label="All autos" hidden></button><strong id="auto-name" hidden></strong></div>
     <div class="tools">
-      <div class="alliance" role="group" aria-label="Alliance shown on the field">
-        <button id="view-red" type="button" aria-pressed="false">Red</button>
-        <button id="view-blue" type="button" aria-pressed="false">Blue</button>
-      </div>
-      <label class="robot">Robot
-        <input id="robotW" type="number" min="1" step="0.5" aria-label="Robot width in inches">
-        &times;
-        <input id="robotL" type="number" min="1" step="0.5" aria-label="Robot length in inches">
-        in
-      </label>
-      <button id="bar" type="button" aria-pressed="true" title="Show what sticks out of the back of the robot">Rear extension</button>
-      <button id="panel" type="button" aria-pressed="true">Hide details</button>
-      <button id="open-settings" type="button">Settings</button>
-      <button id="undo" type="button">Undo</button>
-      <button id="redo" type="button">Redo</button>
-      <button id="update-open" type="button" class="update" hidden>Update available</button>
       <span id="status" class="status" role="status"></span>
+      <button id="update-open" type="button" class="update" hidden>Update available</button>
+      <button id="open-settings" type="button" class="icon" title="Settings" aria-label="Settings">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path fill-rule="evenodd" d="M10.1 4.9L10.4 1.7L13.6 1.7L13.9 4.9L15.7 5.6L18.1 3.6L20.4 5.9L18.4 8.3L19.1 10.1L22.3 10.4L22.3 13.6L19.1 13.9L18.4 15.7L20.4 18.1L18.1 20.4L15.7 18.4L13.9 19.1L13.6 22.3L10.4 22.3L10.1 19.1L8.3 18.4L5.9 20.4L3.6 18.1L5.6 15.7L4.9 13.9L1.7 13.6L1.7 10.4L4.9 10.1L5.6 8.3L3.6 5.9L5.9 3.6L8.3 5.6ZM12 8.6a3.4 3.4 0 1 0 0 6.8 3.4 3.4 0 0 0 0-6.8z"/></svg>
+      </button>
     </div>
   </header>
-  <main>
-    <aside id="details" aria-label="Path details">
+  <div id="banner" hidden></div>
+  <section id="autos" aria-label="Autos"></section>
+  <main hidden>
+    <aside id="details" aria-label="Details" hidden>
       <div id="inspector" aria-label="Inspector"></div>
     </aside>
     <section id="stage">
       <div id="fieldwrap">
-        <div id="banner" hidden></div>
         <svg id="field" xmlns="http://www.w3.org/2000/svg"></svg>
-        <div id="view-note" class="muted" role="status"></div>
         <div id="readout" class="muted"></div>
         <div id="hint" class="muted"></div>
       </div>
@@ -46,7 +35,6 @@
         <button id="play" type="button" disabled>Play</button>
         <input id="scrub" type="range" min="0" max="1000" value="0" step="1" aria-label="Playback position" disabled>
         <span id="time" class="muted"></span>
-        <span id="pstate" class="muted"></span>
         <select id="rate" aria-label="Playback speed">
           <option value="0.5">0.5x</option>
           <option value="1" selected>1x</option>
@@ -64,7 +52,10 @@
   </main>
   <section id="update" aria-label="App update" hidden></section>
   <dialog id="welcome" aria-label="Open a robot project"></dialog>
+  <dialog id="confirm" aria-label="Please confirm"></dialog>
+  <dialog id="setup" aria-label="Set up your robot code"></dialog>
   <dialog id="settings" aria-label="Project settings"></dialog>
+  <dialog id="collisions" aria-label="Collisions"></dialog>
   <script src="app.js"></script>
 </body>
 </html>

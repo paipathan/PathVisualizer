@@ -114,6 +114,10 @@ test('creates, edits, copies and deletes autos', async (t) => {
   assert.equal(saved.points[1].x, 50.12);
   assert.deepEqual(saved.steps, auto.steps);
   assert.deepEqual(saved.paths, auto.paths);
+  const spaced = JSON.parse(JSON.stringify(auto).replaceAll('"go"', '"Path 2"'));
+  assert.equal((await call('PUT', '/autos/Two%20Tip', spaced)).status, 200, 'names can have spaces');
+  assert.equal((await call('PUT', '/autos/Two%20Tip', JSON.parse(JSON.stringify(auto).replaceAll('"go"', '"go "')))).status, 400);
+  assert.equal((await call('PUT', '/autos/Two%20Tip', auto)).status, 200);
   for (const bad of [{ ...auto, paths: [{ ...auto.paths[0], points: ['start', 'gone'] }] }, { ...auto, steps: [{ type: 'path', name: 'gone' }] },
     { ...auto, points: [{ name: 'start', x: null, y: 0, heading: 0 }] }]) assert.equal((await call('PUT', '/autos/Two%20Tip', bad)).status, 400);
   assert.deepEqual((await call('GET', '/autos/Two%20Tip')).body, saved);
@@ -122,6 +126,17 @@ test('creates, edits, copies and deletes autos', async (t) => {
   assert.deepEqual((await call('GET', '/autos/Copy')).body.steps, auto.steps);
   assert.equal((await call('DELETE', '/autos/Copy')).status, 200);
   assert.deepEqual((await call('GET', '/autos')).body.map((x) => x.name), ['Two Tip']);
+  assert.ok(Array.isArray((await call('GET', '/autos')).body[0].paths));
+
+  const before = (await call('GET', '/autos/Two%20Tip')).body;
+  await call('POST', '/autos', { name: 'Other' });
+  assert.equal((await call('POST', '/autos/Two%20Tip', { name: 'other' })).status, 409);
+  assert.equal((await call('POST', '/autos/Two%20Tip', { name: '../x' })).status, 400);
+  assert.equal((await call('POST', '/autos/Nope', { name: 'Yes' })).status, 404);
+  assert.equal((await call('POST', '/autos/Two%20Tip', { name: 'two tip' })).status, 200, 'only the case changes');
+  assert.equal((await call('POST', '/autos/two%20tip', { name: 'Two Tip' })).status, 200);
+  assert.deepEqual((await call('GET', '/autos/Two%20Tip')).body, before);
+  await call('DELETE', '/autos/Other');
 });
 
 test('never overwrites files it cannot read', async (t) => {
@@ -170,4 +185,31 @@ test('teleop names are optional, kept, and checked', () => {
   assert.deepEqual(F.readSettings(old).teleops, { red: '', blue: '' });
   assert.deepEqual(F.readSettings({ ...old, teleops: { red: '🥩 Red' } }).teleops, { red: '🥩 Red', blue: '' });
   assert.throws(() => F.readSettings({ ...old, teleops: { red: ' x' } }), /Teleop/);
+});
+
+test('drawing for the other alliance redraws the autos', () => {
+  const auto = F.readAuto({
+    version: 1,
+    points: [{ name: 'Start', x: 10, y: 20.5, heading: 90 }, { name: 'Point 1', x: 100, y: 50, heading: 270 }],
+    paths: [{ name: 'Path 1', points: ['Start', 'Point 1'], heading: { mode: 'linear', from: 'Start', to: 'Point 1' }, headingTargets: [{ at: 0.5, degrees: 45 }] }],
+    steps: [{ type: 'path', name: 'Path 1', events: [] }],
+  });
+  const at = (symmetry) => {
+    const s = { symmetry, fieldSize: 144 }, m = F.mirrorAuto(auto, s);
+    assert.deepEqual(F.mirrorAuto(m, s), auto, `${symmetry} twice changes nothing`);
+    return [m.points[0].x, m.points[0].y, m.points[0].heading, m.paths[0].headingTargets[0].degrees];
+  };
+  assert.deepEqual(at('rotate'), [134, 123.5, 270, 225]);
+  assert.deepEqual(at('mirrorX'), [134, 20.5, 90, 135]);
+  assert.deepEqual(at('mirrorY'), [10, 123.5, 270, 315]);
+});
+
+test('collision boxes are kept in the settings', () => {
+  const box = { x: 10, y: 20, width: 30.5, height: 4 };
+  const read = (collisions) => F.readSettings({ version: 1, collisions }).collisions;
+  assert.deepEqual(read(undefined), { on: true, boxes: null });
+  assert.deepEqual(read({ on: false, boxes: [box] }), { on: false, boxes: [box] });
+  assert.throws(() => read({ boxes: [{ ...box, width: 0 }] }), F.FormatError);
+  assert.throws(() => read({ boxes: [{ ...box, x: '10' }] }), F.FormatError);
+  assert.doesNotThrow(() => F.readSettings({ version: 1, collisions: { boxes: F.DEFAULT_COLLISIONS } }));
 });

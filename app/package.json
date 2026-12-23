@@ -1,7 +1,7 @@
 {
   "name": "path-visualizer",
   "productName": "Path Visualizer",
-  "version": "0.1.3",
+  "version": "0.1.4",
   "private": true,
   "description": "Draw FTC autos for Pedro Pathing and Ivy",
   "author": "Path Visualizer",

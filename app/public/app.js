@@ -33,7 +33,7 @@
   const deg = (r) => (r * 180) / Math.PI;
   const normDeg = (d) => ((d % 360) + 360) % 360;
   const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
-  const NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
+  const NAME = /^[A-Za-z_](?:[A-Za-z0-9_ ]*[A-Za-z0-9_])?$/;
 
   const store = {
     get(k, d) { try { const v = localStorage.getItem(k); return v == null ? d : JSON.parse(v); } catch { return d; } },
@@ -51,6 +51,25 @@
     if (!res.ok) throw new Error(data.error || res.statusText);
     return data;
   }
+
+  // Asks before something is lost. Resolves to whether the person went ahead.
+  function ask(title, text, yes) {
+    const dialog = $('#confirm');
+    return new Promise((resolve) => {
+      setChildren(dialog, h('h2', { text: title }), h('p', { class: 'muted', text }),
+        h('div', { class: 'actions' },
+          h('button', { type: 'button', autofocus: true, onclick: () => dialog.close(), text: 'Cancel' }),
+          h('button', { type: 'button', class: 'primary danger', onclick: () => dialog.close('yes'), text: yes })));
+      dialog.returnValue = '';
+      dialog.onclose = () => resolve(dialog.returnValue === 'yes');
+      dialog.showModal();
+    });
+  }
+
+  const outside = (dialog, e) => {
+    const r = dialog.getBoundingClientRect();
+    return e.target === dialog && (e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom);
+  };
 
   // ---- file format --------------------------------------------------------
   // The editor's model and the JSON on disk (see lib/format.js) differ only in field names.
@@ -74,13 +93,17 @@
     },
   });
 
+  // A step just added from the + menu has nothing chosen yet. It stays in the editor, and is saved
+  // and played once it is filled in.
+  const isSet = (st) => (st.type === 'path' ? !!st.path : st.type === 'command' ? !!st.value : st.seconds != null);
+
   const toFile = (m) => ({
     points: m.points.map((p) => ({ name: p.name, x: p.x, y: p.y, heading: p.h })),
     paths: m.paths.map((p) => ({
       name: p.name, points: p.pts, heading: p.heading,
       headingTargets: (p.headings || []).map((t) => ({ at: t.at, degrees: t.deg })),
     })),
-    steps: m.routine.steps.map((st) => (st.type === 'path' ? { type: 'path', name: st.path, events: st.events.map(eventOut) }
+    steps: m.routine.steps.filter(isSet).map((st) => (st.type === 'path' ? { type: 'path', name: st.path, events: st.events.map(eventOut) }
       : st.type === 'command' ? { type: 'command', name: st.value } : { ...st })),
   });
 
@@ -89,7 +112,7 @@
   const S = {
     config: null,
     files: [],
-    file: null,
+    file: null, // the auto being edited; null shows the page with all of them
     model: null,
     selection: null, // { type: 'path' | 'point', name }
     hover: null,
@@ -97,14 +120,14 @@
     undo: [],
     redo: [],
     robot: { w: 18, l: 18 },
-    view: null, // the alliance shown on the field; null follows the drawn one
-    showBar: store.get('pathviz.bar', true),
+    addMenu: false, // the routine's + menu is open
     cursor: null,
     drag: null,
     saving: false,
     saveTimer: null,
     status: { text: '', error: false },
-    newFile: { open: false, error: '' },
+    rename: null, // { from, name, error } while an auto's name is a text box
+    newFile: null, // { copyOf, name, error } while a new auto is being named
     offline: false,
     rev: 0,
     selStep: null,
@@ -112,9 +135,6 @@
 
   const readonly = () => !S.model || S.model.locked;
   const size = () => S.config.settings.fieldSize;
-  const drawn = () => S.config.settings.drawnAlliance;
-  // How the field layers are turned to show the other alliance: 'rotate', 'mirrorX', 'mirrorY' or null.
-  const flip = () => (S.view && S.view !== drawn() && S.config.settings.symmetry !== 'none' ? S.config.settings.symmetry : null);
   const flipY = (y) => size() - y;
 
   const point = (name, m = S.model) => m.points.find((p) => p.name === name);
@@ -246,18 +266,20 @@
     return `${base}${i}`;
   }
 
+  const isStart = (name) => /^start$/i.test(name);
+
   // The point a new segment starts from: where the last path ended.
   function endpoint(m) {
     const last = m.paths[m.paths.length - 1];
     if (last) return point(last.pts[last.pts.length - 1], m);
-    return point('start', m) || m.points[0];
+    return m.points.find((p) => isStart(p.name)) || m.points[0];
   }
 
   function addSegment(existing, x, y) {
     edit((m) => {
       const from = endpoint(m);
       if (!from) {
-        const name = 'start';
+        const name = 'Start';
         m.points.push({ name, x, y, h: 90 });
         fitPoint(point(name, m));
         S.selection = { type: 'point', name };
@@ -265,14 +287,17 @@
       }
       let to = existing;
       if (!to) {
-        to = uniqueName('point', m.points.length);
+        to = uniqueName('Point ', m.points.length);
         m.points.push({ name: to, x, y, h: from.h });
         fitPoint(point(to, m));
       }
       if (to === from.name) return;
-      const name = uniqueName('path', m.paths.length + 1);
+      const name = uniqueName('Path ', m.paths.length + 1);
       m.paths.push({ name, kind: 'line', pts: [from.name, to], heading: { mode: 'linear', from: from.name, to } });
-      if (m.routine && !m.routine.locked) m.routine.steps.push({ type: 'path', path: name, events: [] });
+      if (m.routine && !m.routine.locked) {
+        const blank = m.routine.steps.find((st) => st.type === 'path' && !st.path);
+        if (blank) blank.path = name; else m.routine.steps.push({ type: 'path', path: name, events: [] });
+      }
       S.selection = { type: 'path', name };
     });
   }
@@ -299,13 +324,16 @@
   // Control points belong to their curve; drop the ones nothing else uses.
   function dropOrphans(m, names) {
     for (const n of names) {
-      if (!roles(n, m).length && n !== 'start') m.points = m.points.filter((p) => p.name !== n);
+      if (!roles(n, m).length && !isStart(n)) m.points = m.points.filter((p) => p.name !== n);
     }
   }
 
-  function deletePath(name) {
+  async function deletePath(name) {
+    const uses = S.model.routine.steps.filter((st) => st.path === name).length;
+    if (!await ask(`Delete ${name}?`, uses ? `It's also taken out of the routine${uses > 1 ? `, where it's used ${uses} times` : ''}.` : 'It isn\'t used in the routine.', 'Delete path')) return;
     edit((m) => {
       const p = pathNamed(name, m);
+      if (!p) return;
       const controls = p.pts.slice(1, -1);
       m.paths = m.paths.filter((x) => x !== p);
       if (m.routine && !m.routine.locked) m.routine.steps = m.routine.steps.filter((st) => st.path !== name);
@@ -338,7 +366,7 @@
   // Pedro curves are Bezier curves through [start, ...controls, end]: any path
   // can take control points, and one with none is a straight line.
   function insertControl(m, p, index, x, y) {
-    const name = uniqueName(`${p.name}Control`, 1);
+    const name = uniqueName(`${p.name.replaceAll(' ', '')}Control`, 1);
     m.points.push({ name, x: clamp(round1(x), 0, size()), y: clamp(round1(y), 0, size()), h: 0 });
     p.pts.splice(index, 0, name);
     syncKind(p);
@@ -352,8 +380,7 @@
       const a = point(p.pts[p.pts.length - 2], m), b = point(p.pts[p.pts.length - 1], m);
       const dx = b.x - a.x, dy = b.y - a.y;
       const len = Math.hypot(dx, dy) || 1;
-      const name = insertControl(m, p, p.pts.length - 1, (a.x + b.x) / 2 - (dy / len) * 8, (a.y + b.y) / 2 + (dx / len) * 8);
-      S.selection = { type: 'point', name };
+      insertControl(m, p, p.pts.length - 1, (a.x + b.x) / 2 - (dy / len) * 8, (a.y + b.y) / 2 + (dx / len) * 8);
     });
   }
 
@@ -382,14 +409,11 @@
     });
   }
 
-  function setHeadingMode(path, mode) {
+  // The editor only offers linear headings. Files can hold other kinds, which this replaces.
+  function makeHeadingLinear(path) {
     edit((m) => {
       const p = pathNamed(path, m);
-      const first = p.pts[0], last = p.pts[p.pts.length - 1];
-      p.heading = { mode };
-      if (mode === 'linear') Object.assign(p.heading, { from: first, to: last });
-      if (mode === 'constant') p.heading.point = first;
-      if (mode === 'facing') p.heading.point = last;
+      p.heading = { mode: 'linear', from: p.pts[0], to: p.pts[p.pts.length - 1] };
     });
   }
 
@@ -415,29 +439,34 @@
     return pts.length > 2 ? bezier(pts, n) : pts;
   }
 
-  function clientToField(e) {
-    const svg = $('#field');
+  function clientToField(e, svg = $('#field')) {
     const pt = svg.createSVGPoint();
     pt.x = e.clientX;
     pt.y = e.clientY;
-    const q = pt.matrixTransform(layers.view.getScreenCTM().inverse());
+    const q = pt.matrixTransform(svg.getScreenCTM().inverse());
     return { x: q.x, y: size() - q.y };
   }
 
-  // The robot outline with its front marked: a heavy front edge and a chevron
-  // pointing the way it faces (local +x, so rotate the group by the heading).
-  // Whatever sticks out of the back (settings: rearExtension) is drawn behind it.
-
-  function robotShape(cls) {
+  // The robot from above: its outline, with a dot on the middle of its front edge (local +x, so
+  // rotate the group by the heading). grab: attributes that make the dot draggable.
+  function robotShape(kind, grab) {
     const { w, l } = S.robot;
-    const rear = S.config.settings.robot.rearExtension;
-    const tip = l / 2 - 1, back = Math.max(tip - Math.min(l, w) * 0.28, 0), half = Math.min(l, w) * 0.2;
-    return [
-      S.showBar && rear > 0 && s('rect', { class: 'robot-bar', x: -l / 2 - rear, y: -w / 2, width: rear, height: w }),
-      s('rect', { class: cls, x: -l / 2, y: -w / 2, width: l, height: w }),
-      s('line', { class: 'robot-front', x1: l / 2, y1: -w / 2, x2: l / 2, y2: w / 2 }),
-      s('polygon', { class: 'robot-nose', points: `${tip},0 ${back},${-half} ${back},${half}` }),
-    ];
+    return s('g', { class: `robot ${kind}` },
+      s('rect', { class: 'robot-box', x: -l / 2, y: -w / 2, width: l, height: w, rx: Math.min(l, w) * 0.1 }),
+      s('circle', { class: 'robot-dot', cx: l / 2, r: 1.1 }),
+      grab && s('circle', { class: 'robot-grab', cx: l / 2, r: 2.6, ...grab }));
+  }
+
+  // Where the robot is and which way it faces at both ends of the selected path.
+  function drawEnds(p) {
+    const geo = p && geometry(p);
+    if (!geo || !geo.len) return;
+    const driven = PL.timeline && PL.timeline.segs.find((x) => x.path === p);
+    const seg = { ...geo, path: p, entering: driven ? driven.entering : rad(point(p.pts[0]).h) };
+    for (const [kind, f] of [['start', 0], ['end', 1]]) {
+      const q = posAt(seg, f);
+      layers.events.append(s('g', { transform: `translate(${q.x},${flipY(q.y)}) rotate(${-deg(headingAt(seg, f))})` }, robotShape(kind)));
+    }
   }
 
   // ---- field rendering ----------------------------------------------------
@@ -449,38 +478,25 @@
     const n = size();
     svg.setAttribute('viewBox', `0 0 ${n} ${n}`);
     layers.image = s('image', { x: 0, y: 0, width: n, height: n, preserveAspectRatio: 'none' });
+    layers.hits = s('g', { 'pointer-events': 'none' });
     layers.paths = s('g');
     layers.points = s('g');
     layers.events = s('g');
     layers.robot = s('g', { 'pointer-events': 'none' });
     layers.overlay = s('g');
-    // Everything drawn sits in one group, so showing the other alliance is one transform, and
-    // pointer positions come back in drawn coordinates through its inverse.
-    layers.view = s('g', {}, layers.paths, layers.points, layers.events, layers.robot, layers.overlay);
-    svg.replaceChildren(layers.image, layers.view);
-    applyView();
+    svg.replaceChildren(layers.image, layers.hits, layers.paths, layers.points, layers.events, layers.robot, layers.overlay);
     const dark = matchMedia('(prefers-color-scheme: dark)');
     const setImage = () => layers.image.setAttribute('href', `fields/biobuzz-${dark.matches ? 'dark' : 'light'}.webp`);
     setImage();
     dark.onchange = setImage;
   }
 
-  function applyView() {
-    const n = size(), f = flip();
-    const t = { rotate: `rotate(180 ${n / 2} ${n / 2})`, mirrorX: `translate(${n} 0) scale(-1 1)`, mirrorY: `translate(0 ${n}) scale(1 -1)` }[f];
-    layers.view.setAttribute('transform', t || '');
-    layers.view.setAttribute('class', f ? `flip-${f}` : '');
-    const other = drawn() === 'red' ? 'blue' : 'red';
-    const shown = S.view || drawn();
-    for (const side of ['red', 'blue']) $(`#view-${side}`).setAttribute('aria-pressed', String(shown === side));
-    $('#view-note').textContent = shown === drawn() ? '' : S.config.settings.symmetry === 'none' ? `Same for both alliances` : `Showing ${other}; numbers are ${drawn()}'s`;
-  }
-
   function renderField() {
     const m = S.model;
-    for (const k of ['paths', 'points', 'events']) layers[k].replaceChildren();
+    for (const k of ['hits', 'paths', 'points', 'events']) layers[k].replaceChildren();
     if (!m) return;
 
+    drawHits();
     const sel = S.selection;
     const ordered = [...m.paths].sort((a, b) => (sel?.type === 'path' && sel.name === a.name ? 1 : 0) - (sel?.type === 'path' && sel.name === b.name ? 1 : 0));
     for (const p of ordered) {
@@ -508,12 +524,13 @@
     }
 
     const evStep = stepForSelection();
+    if (sel?.type === 'path') drawEnds(pathNamed(sel.name));
     if (evStep && sel?.type === 'path') drawEvents(pathNamed(sel.name), evStep);
     if (sel?.type === 'path') drawHeadingTargets(pathNamed(sel.name));
 
-    // Every pose keeps its dot, unlabeled (hover for the name). Control points stay hidden
-    // until one is selected, which you do from the path's inspector.
-    const shownPaths = new Set();
+    // Every pose keeps its dot, unlabeled (hover for the name). Control points only show for the
+    // selected path, or the path of the selected control point.
+    const shownPaths = new Set(sel?.type === 'path' ? [sel.name] : []);
     if (sel?.type === 'point') roles(sel.name).filter((r) => r.interior).forEach((r) => shownPaths.add(r.path.name));
     const isShown = (p, ctrl) => {
       if (sel?.type === 'point' && sel.name === p.name) return true;
@@ -536,8 +553,8 @@
     renderOverlay();
   }
 
-  // Markers (diamonds) and speed zones (a heavier stretch with a cap at each end) for the
-  // selected path's routine step. The cap and diamond handles drag along the path.
+  // Markers (map pins, the tip on the path) and speed zones (a heavier stretch with a cap at each end) for the
+  // selected path's routine step. The caps and pins drag along the path.
   function drawEvents(p, step) {
     const geo = p && geometry(p);
     if (!geo || !geo.len) return;
@@ -555,15 +572,16 @@
         }
       } else {
         layers.events.append(s('g', { class: 'marker', 'data-event': i, 'data-part': 'at', transform: at(posAt(geo, e.at)) },
-          s('circle', { class: 'grab', r: 3.2 }),
-          s('rect', { class: 'diamond', x: -1.5, y: -1.5, width: 3, height: 3, transform: 'rotate(45)' }),
-          s('text', { class: 'label', x: 2.6, y: 4 }, document.createTextNode(cmdLabel(e.command)))));
+          s('rect', { class: 'grab', x: -3.6, y: -9.6, width: 7.2, height: 10.8 }),
+          s('path', { class: 'pin', d: 'M0 0C-.5 -2.2 -2.8 -3.6 -2.8 -6.1A2.8 2.8 0 1 1 2.8 -6.1C2.8 -3.6 .5 -2.2 0 0Z' }),
+          s('circle', { class: 'pin-hole', cy: -6.1, r: 1.05 }),
+          s('text', { class: 'label', x: 3.8, y: -5 }, document.createTextNode(e.command.value))));
       }
     });
   }
 
   // Heading targets of the selected path: a ghost robot facing the target heading, set on the path
-  // where it applies. Drag the ghost along the path to move it, and the round handle to turn it.
+  // where it applies. Drag the ghost along the path to move it, and its front dot to turn it.
   function drawHeadingTargets(p) {
     const targets = p && p.headings;
     if (!targets || !targets.length || (p.heading || {}).mode === 'default') return;
@@ -572,13 +590,10 @@
     targets.forEach((t, i) => {
       const pos = posAt(geo, t.at);
       const y = flipY(pos.y);
-      const hx = 9 * Math.cos(rad(t.deg)), hy = -9 * Math.sin(rad(t.deg));
       layers.events.append(s('g', { class: 'hint', transform: `translate(${pos.x},${y})` },
-        s('g', { transform: `rotate(${-t.deg})`, 'pointer-events': 'none' }, robotShape('robot-box target')),
-        s('line', { class: 'handle-line', x1: 0, y1: 0, x2: hx, y2: hy, 'pointer-events': 'none' }),
+        s('g', { transform: `rotate(${-t.deg})` }, robotShape('target', { 'data-hhandle': i })),
         s('circle', { class: 'htarget-grab', 'data-htarget': i, r: 3.4 }),
-        s('circle', { class: 'htarget-dot', r: 1.5, 'pointer-events': 'none' }),
-        s('circle', { class: 'handle', 'data-hhandle': i, cx: hx, cy: hy, r: 1.7 })));
+        s('circle', { class: 'htarget-dot', r: 1.5, 'pointer-events': 'none' })));
     });
   }
 
@@ -590,13 +605,8 @@
     const p = focus && point(focus);
     if (p && !isControl(p.name)) {
       const y = flipY(p.y);
-      layers.overlay.append(s('g', { transform: `translate(${p.x},${y}) rotate(${-p.h})`, 'pointer-events': 'none' }, robotShape('robot-box')));
-      if (S.selection?.type === 'point' && !readonly()) {
-        const hx = p.x + 9 * Math.cos(rad(p.h)), hy = y - 9 * Math.sin(rad(p.h));
-        layers.overlay.append(
-          s('line', { class: 'handle-line', x1: p.x, y1: y, x2: hx, y2: hy, 'pointer-events': 'none' }),
-          s('circle', { class: 'handle', 'data-handle': p.name, cx: hx, cy: hy, r: 1.7 }));
-      }
+      const turn = S.selection?.type === 'point' && !readonly() && { 'data-handle': p.name };
+      layers.overlay.append(s('g', { transform: `translate(${p.x},${y}) rotate(${-p.h})` }, robotShape('', turn)));
     }
     for (const g of S.guides || []) {
       const n = size();
@@ -682,7 +692,10 @@
         S.drag = { type: hhEl ? 'hturn' : 'hmove', index: Number((hhEl || htEl).dataset[hhEl ? 'hhandle' : 'htarget']), moved: false };
         svg.setPointerCapture(e.pointerId);
       } else if (evEl && routineEditable()) {
-        S.drag = { type: 'event', index: Number(evEl.dataset.event), part: evEl.dataset.part, moved: false };
+        // Held by where it was grabbed, so taking a pin by its head doesn't move its tip.
+        const index = Number(evEl.dataset.event), part = evEl.dataset.part;
+        const tip = posAt(geometry(pathNamed(S.selection.name)), stepForSelection().events[index][part]), q = clientToField(e);
+        S.drag = { type: 'event', index, part, dx: tip.x - q.x, dy: tip.y - q.y, moved: false };
         svg.setPointerCapture(e.pointerId);
       } else if (handle && !readonly()) {
         S.drag = { type: 'heading', name: handle.dataset.handle, moved: false };
@@ -732,7 +745,7 @@
           const path = S.selection?.type === 'path' ? pathNamed(S.selection.name) : null;
           const geo = ev && path && geometry(path);
           if (geo) {
-            const f = fractionNear(geo, raw);
+            const f = fractionNear(geo, { x: raw.x + d.dx, y: raw.y + d.dy });
             if (ev.type === 'marker') ev.at = f;
             else if (d.part === 'from') ev.from = Math.min(f, ev.to - 0.01);
             else ev.to = Math.max(f, ev.from + 0.01);
@@ -770,7 +783,10 @@
     svg.addEventListener('pointerover', (e) => {
       const el = e.target.closest('[data-point]');
       const name = el ? el.dataset.point : null;
-      if (name !== S.hover) { S.hover = name; renderOverlay(); }
+      if (name === S.hover) return;
+      S.hover = name;
+      // A selected point's robot shows whatever is hovered; redrawing it would swallow a press on its dot.
+      if (S.selection?.type !== 'point') renderOverlay();
     });
   }
 
@@ -787,27 +803,37 @@
   const routineOf = (m = S.model) => (m && m.routine) || null;
   const routineEditable = () => !!routineOf() && !routineOf().locked && !readonly();
 
-  const cmdKey = (c) => (c.type === 'wait' ? 'wait' : `${c.type}:${c.value}`);
-  function cmdFromKey(key, prev) {
-    if (key === 'wait') return { type: 'wait', seconds: prev && prev.type === 'wait' ? prev.seconds : 1 };
-    return cmdIn(key.slice('command:'.length));
-  }
-  const cmdLabel = (c) => (c.type === 'wait' ? `wait ${fmt(c.seconds)}s` : c.value);
+  const option = (value, text, selected) => h('option', { value, selected, text });
 
-  function commandSelect(c, onChange, allowWait = true) {
-    const opt = (key, text) => h('option', { value: key, selected: cmdKey(c) === key, text });
+  // The first entry only shows while nothing is chosen.
+  const placeholder = (text, chosen) => !chosen && h('option', { value: '', selected: true, disabled: true, hidden: true, text });
+
+  function commandSelect(c, onChange) {
     const all = S.config.commands;
-    const groups = [
-      h('optgroup', { label: 'Commands' },
-        c.type === 'command' && !all.includes(c.value) && opt(cmdKey(c), `${c.value} (not found)`),
-        all.map((v) => opt(`command:${v}`, v))),
-    ];
-    if (allowWait) groups.push(opt('wait', 'Wait'));
-    return h('select', { 'aria-label': 'Command', disabled: !routineEditable(), onchange: (e) => onChange(cmdFromKey(e.target.value, c)) }, groups);
+    return h('select', { class: c.value ? '' : 'unset', 'aria-label': 'Command', disabled: !routineEditable(), onchange: (e) => onChange(cmdIn(e.target.value)) },
+      placeholder(all.length ? 'Choose a command' : 'No commands in your code yet', c.value),
+      c.value && !all.includes(c.value) && option(c.value, `${c.value} (not found)`, true),
+      all.map((v) => option(v, v, v === c.value)));
+  }
+
+  function pathSelect(step, i) {
+    const all = S.model.paths;
+    return h('select', {
+      class: step.path ? '' : 'unset', 'aria-label': 'Path to follow', disabled: !routineEditable(),
+      onfocus: () => selectStep(i, true),
+      onchange: (e) => {
+        const name = e.target.value;
+        S.selStep = i;
+        S.selection = { type: 'path', name };
+        editSteps((steps) => { steps[i].path = name; });
+      },
+    },
+    placeholder(all.length ? 'Choose a path' : 'No paths drawn yet', step.path),
+    all.map((p) => option(p.name, p.name, p.name === step.path)));
   }
 
   const secondsInput = (c, onCommit) => h('input', {
-    type: 'number', min: 0, max: 600, step: 0.1, value: fmt(c.seconds), disabled: !routineEditable(), 'aria-label': 'Seconds',
+    type: 'number', min: 0, max: 600, step: 0.1, value: c.seconds == null ? '' : fmt(c.seconds), placeholder: '0', disabled: !routineEditable(), 'aria-label': 'Seconds to wait',
     onchange: (e) => { const v = parseFloat(e.target.value); if (Number.isFinite(v)) onCommit(clamp(v, 0, 600)); else renderAll(); },
   });
 
@@ -816,11 +842,49 @@
     edit((m) => fn(m.routine.steps));
   }
 
-  function addStep(key) {
-    editSteps((steps) => {
-      if (key.startsWith('path:')) steps.push({ type: 'path', path: key.slice(5), events: [] });
-      else steps.push(cmdFromKey(key));
-    });
+  function addStep(step) {
+    editSteps((steps) => steps.push(step));
+  }
+
+  const NEW_STEPS = [
+    ['Follow Path', () => ({ type: 'path', path: '', events: [] })],
+    ['Named Command', () => cmdIn('')],
+    ['Wait Command', () => ({ type: 'wait', seconds: null })],
+  ];
+
+  // Add an empty step from the + menu and go straight to the box that says what it does.
+  function addBlank(make) {
+    S.addMenu = false;
+    addStep(make());
+    const card = $('.steps').lastElementChild;
+    card.scrollIntoView({ block: 'nearest' });
+    card.querySelector('select, input').focus();
+  }
+
+  function toggleAddMenu(open) {
+    S.addMenu = open;
+    renderSidebar();
+    if (open) $('.add-menu button').focus();
+  }
+
+  function addMenu() {
+    const onkeydown = (e) => {
+      if (!S.addMenu) return;
+      const items = [...document.querySelectorAll('.add-menu button')];
+      const move = { ArrowDown: 1, ArrowUp: -1 }[e.key];
+      if (e.key === 'Escape') { toggleAddMenu(false); $('.add > button').focus(); }
+      else if (move) items[(items.indexOf(document.activeElement) + move + items.length) % items.length].focus();
+      else return;
+      e.preventDefault();
+      e.stopPropagation();
+    };
+    return h('div', { class: 'add', onkeydown },
+      h('button', {
+        type: 'button', class: 'icon', title: 'Add to the routine', 'aria-label': 'Add to the routine', 'aria-haspopup': 'menu', 'aria-expanded': String(S.addMenu),
+        disabled: !routineEditable(), onclick: () => toggleAddMenu(!S.addMenu),
+      }, icon('plus')),
+      S.addMenu && h('div', { class: 'add-menu', role: 'menu' },
+        NEW_STEPS.map(([text, make]) => h('button', { type: 'button', role: 'menuitem', onclick: () => addBlank(make), text }))));
   }
 
   // Move the step at index `from` so it ends up before index `to` (0..length) of the current list.
@@ -838,7 +902,7 @@
   const drag = { suppressClick: false };
 
   function beginReorder(e, card, from) {
-    if (e.button !== 0 || e.target.closest('select, input, .small')) return;
+    if (e.button !== 0 || e.target.closest('select, input, button')) return;
     const list = card.parentNode;
     const startX = e.clientX, startY = e.clientY;
     let st = null; // set once the pointer has moved far enough to count as a drag
@@ -934,13 +998,27 @@
     });
   }
 
-  function selectStep(i) {
+  function duplicateStep(i) {
+    editSteps((steps) => {
+      steps.splice(i + 1, 0, structuredClone(steps[i]));
+      if (S.selStep > i) S.selStep++;
+    });
+  }
+
+  // keepList leaves the list's elements alone, so a dropdown that is being opened stays open.
+  function selectStep(i, keepList = false) {
     const step = routineOf().steps[i];
-    if (step.type !== 'path') return;
+    if (step.type !== 'path' || !step.path || isSelected(step)) return;
     S.selStep = i;
     S.selection = { type: 'path', name: step.path };
-    renderAll();
+    if (!keepList) { renderAll(); return; }
+    [...$('.steps').children].forEach((card, k) => card.classList.toggle('sel', k === i));
+    renderField();
+    renderInspector();
+    renderChrome();
   }
+
+  const isSelected = (step) => step.type === 'path' && stepForSelection() === step;
 
   // The step whose markers and zones show for the selected path: the one picked in the
   // routine list, else the first step that follows it.
@@ -952,29 +1030,45 @@
     return r.steps.find((st) => st.type === 'path' && st.path === S.selection.name) || null;
   }
 
+  const ICONS = {
+    plus: 'M11 5h2v6h6v2h-6v6h-2v-6H5v-2h6z',
+    grip: 'M4 9h16v2H4zM4 13h16v2H4z',
+    duplicate: 'M9 3h10a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H9a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2zm0 2v10h10V5zM3 7h2v2H3zm0 4h2v2H3zm0 4h2v2H3zm0 4h2v2a2 2 0 0 1-2-2zm4 0h2v2H7zm4 0h2v2h-2zm4 0h2a2 2 0 0 1-2 2z',
+    back: 'M20 11H7.8l5.6-5.6L12 4l-8 8 8 8 1.4-1.4L7.8 13H20z',
+    close: 'M6.4 5 12 10.6 17.6 5 19 6.4 13.4 12l5.6 5.6-1.4 1.4-5.6-5.6L6.4 19 5 17.6l5.6-5.6L5 6.4z',
+    trash: 'M9 3h6l1 1h4v2H4V4h4zM6 7h12v12a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2z',
+    warning: 'M12 3 1.5 21h21zm0 4 7 12H5zm-1 4v4h2v-4zm0 5v2h2v-2z',
+  };
+  const icon = (name) => s('svg', { class: `i-${name}`, viewBox: '0 0 24 24', 'aria-hidden': 'true' }, s('path', { d: ICONS[name], 'fill-rule': 'evenodd' }));
+
+  // Why a step can't run yet, if it can't.
+  function stepProblem(step) {
+    if (!isSet(step)) return { path: 'Choose a path', command: 'Choose a command', wait: 'Type how many seconds to wait' }[step.type] + '. Left out of the auto until then.';
+    if (step.type === 'command' && !S.config.codeCommands.includes(step.value)) return 'Not found in your code';
+    return null;
+  }
+
   function stepRow(step, i) {
-    const r = routineOf();
     const ed = routineEditable();
-    const active = step.type === 'path' && S.selection?.type === 'path' && S.selection.name === step.path && stepForSelection() === step;
-    let body;
-    if (step.type === 'path') {
-      const marks = step.events.filter((e) => e.type === 'marker').length;
-      const zones = step.events.filter((e) => e.type === 'zone').length;
-      const meta = [marks && `${marks} marker${marks > 1 ? 's' : ''}`, zones && `${zones} zone${zones > 1 ? 's' : ''}`].filter(Boolean).join(' · ');
-      body = h('button', { type: 'button', class: 'link step-main', title: 'Show on the field', onclick: () => selectStep(i) },
-        h('span', { text: `Follow ${step.path}` }), meta && h('span', { class: 'meta', text: meta }));
-    } else {
-      body = h('div', { class: 'step-cmd' },
-        commandSelect(step, (c) => editSteps((steps) => { steps[i] = c; })),
-        step.type === 'wait' && h('span', { class: 'secs' }, secondsInput(step, (v) => editSteps((steps) => { steps[i].seconds = v; })), h('span', { class: 'muted', text: 's' })));
-    }
+    const problem = stepProblem(step);
+    const count = (type) => (step.events || []).filter((e) => e.type === type).length;
+    const marks = count('marker'), zones = count('zone');
+    const meta = [marks && `${marks} event marker${marks > 1 ? 's' : ''}`, zones && `${zones} zone${zones > 1 ? 's' : ''}`].filter(Boolean).join(' · ');
+    const hits = step.type === 'path' && PL.hits.has(step.path);
+    const body = step.type === 'path' ? [pathSelect(step, i), hits && h('span', { class: 'meta hits', text: hitText(step.path) }), meta && h('span', { class: 'meta', text: meta })]
+      : step.type === 'command' ? commandSelect(step, (c) => editSteps((steps) => { steps[i] = c; }))
+        : h('label', { class: 'secs' }, 'Wait', secondsInput(step, (v) => editSteps((steps) => { steps[i].seconds = v; })), 'seconds');
     const row = h('li', {
-      class: `step${active ? ' sel' : ''}${ed ? ' movable' : ''}`,
+      class: `step ${step.type}${isSelected(step) ? ' sel' : ''}${ed ? ' movable' : ''}`,
       // Drag from anywhere on the card except its own controls.
       onpointerdown: ed ? (e) => beginReorder(e, row, i) : null,
+      onclick: (e) => { if (!e.target.closest('select, input, button')) selectStep(i); },
     },
-    body,
-    h('button', { type: 'button', class: 'small', disabled: !ed, 'aria-label': 'Remove step', onclick: () => removeStep(i), text: '×' }));
+    icon('grip'),
+    h('div', { class: 'step-body' }, body),
+    problem && h('span', { class: 'problem', role: 'img', title: problem, 'aria-label': problem }, icon('warning')),
+    h('button', { type: 'button', class: 'icon', disabled: !ed, title: 'Duplicate', 'aria-label': 'Duplicate step', onclick: () => duplicateStep(i) }, icon('duplicate')),
+    h('button', { type: 'button', class: 'icon', disabled: !ed, title: 'Remove', 'aria-label': 'Remove step', onclick: () => removeStep(i) }, icon('trash')));
     return row;
   }
 
@@ -985,42 +1079,27 @@
     return list;
   }
 
-  const addPathButton = () => h('button', {
-    type: 'button', class: `small${S.mode === 'add' ? ' active' : ''}`, disabled: readonly(),
-    title: 'Click on the field to draw new paths (P)', onclick: () => setMode(S.mode === 'add' ? 'select' : 'add'),
-  }, S.mode === 'add' ? 'Done' : 'Add path');
-
   function routineSection() {
     const r = routineOf();
     if (!r) return null;
-    const m = S.model;
-    const add = h('select', {
-      'aria-label': 'Add a step', disabled: !routineEditable(),
-      onchange: (e) => { const v = e.target.value; e.target.value = ''; if (v) addStep(v); },
-    },
-      h('option', { value: '', selected: true, text: 'Add step…' }),
-      h('optgroup', { label: 'Drive' }, m.paths.map((p) => h('option', { value: `path:${p.name}`, text: `Follow ${p.name}` }))),
-      S.config.commands.length > 0 && h('optgroup', { label: 'Commands' }, S.config.commands.map((v) => h('option', { value: `command:${v}`, text: v }))),
-      h('option', { value: 'wait', text: 'Wait' }));
     return h('div', { class: 'section' },
-      h('div', { class: 'section-head' }, h('span', { text: 'Routine' }), addPathButton()),
+      h('div', { class: 'section-head' }, h('span', { text: 'Routine' }), addMenu()),
       commandNote(r.steps),
-      r.steps.length ? stepList(r.steps.map(stepRow)) : h('div', { class: 'empty', text: 'No steps yet' }),
-      h('div', { class: 'add-step' }, add));
+      r.steps.length ? stepList(r.steps.map(stepRow)) : h('div', { class: 'empty', text: 'Nothing here yet. Add a step with +' }));
   }
 
   // Commands the robot code doesn't register would stop the auto from building, so say so here.
   function commandNote(steps) {
     const used = steps.flatMap((st) => (st.type === 'command' ? [st.value]
       : (st.events || []).filter((e) => e.type === 'marker').map((e) => e.command.value)));
-    const missing = [...new Set(used)].filter((c) => !S.config.codeCommands.includes(c));
+    const missing = [...new Set(used)].filter((c) => c && !S.config.codeCommands.includes(c));
     if (missing.length) {
       return h('div', { class: 'note warn' }, h('strong', { text: 'Not found in your code: ' }), missing.join(', '),
         h('div', { class: 'muted', text: 'The auto fails to build on the robot until these are registered with NamedCommands.register("name", …). Names built in code can\'t be detected.' }));
     }
     if (!S.config.commands.length) {
       return h('div', { class: 'note' }, 'No commands yet. Register them in your robot code and they show up here. ',
-        h('button', { type: 'button', class: 'link', onclick: openSettings, text: 'How to set up' }));
+        h('button', { type: 'button', class: 'link', onclick: showSetupCode, text: 'How to set up' }));
     }
     return null;
   }
@@ -1059,85 +1138,140 @@
     return out;
   }
 
-  // ---- sidebar ------------------------------------------------------------
+  // ---- the page with all autos ---------------------------------------------
 
-  function renderSidebar() {
-    const root = $('#sidebar');
-    const m = S.model;
-    const nf = S.newFile;
-
-    const fileSection = h('div', { class: 'section' },
-      h('div', { class: 'section-head' }, h('span', { text: 'Auto' })),
-      h('div', { class: 'file-row' },
-        h('select', { 'aria-label': 'Auto', disabled: !S.files.length, onchange: (e) => openFile(e.target.value).catch(fail) },
-          S.files.map((f) => h('option', { value: f.name, selected: f.name === S.file, text: f.name + (f.locked ? ' (unreadable)' : '') }))),
-        h('button', { type: 'button', title: 'Create a new auto', onclick: () => askName(false) }, 'New'),
-        h('button', { type: 'button', title: 'Create a new auto from this one', disabled: readonly(), onclick: () => askName(true) }, 'Copy'),
-        h('button', { type: 'button', class: 'danger', title: 'Delete this auto', disabled: !S.file, onclick: deleteFile }, 'Delete')),
-      nf.open && h('form', { class: 'new-file', onsubmit: createFile },
-        h('input', { id: 'new-name', type: 'text', placeholder: nf.copy ? `Copy of ${S.file}` : 'e.g. TwoTip', autocomplete: 'off', spellcheck: 'false', 'aria-label': 'Auto name' }),
-        h('button', { type: 'submit' }, 'Create')),
-      nf.open && nf.error && h('div', { class: 'error-text', text: nf.error }));
-
-    const pathItems = m ? m.paths.map((p) => h('li', {
-      class: S.selection?.type === 'path' && S.selection.name === p.name ? 'sel' : '',
-      onclick: () => { S.selection = { type: 'path', name: p.name }; renderAll(); },
-    }, h('span', { class: 'name', text: p.name }), h('span', { class: 'meta', text: p.pts.length > 2 ? 'curve' : 'line' }))) : [];
-
-    // Paths the routine doesn't follow stay reachable here; without a routine every path is listed.
-    const r = routineOf();
-    const managed = !!r && !r.locked;
-    const used = new Set(managed ? r.steps.filter((st) => st.type === 'path').map((st) => st.path) : []);
-    const listed = m ? m.paths.filter((p) => !used.has(p.name)) : [];
-    const pathSection = managed && !listed.length ? null : h('div', { class: 'section' },
-      h('div', { class: 'section-head' },
-        h('span', { text: managed ? 'Not in routine' : 'Paths' }),
-        !managed && addPathButton()),
-      listed.length ? h('ul', { class: 'list' }, pathItems.filter((li, i) => !used.has(m.paths[i].name))) : h('div', { class: 'empty', text: 'No paths yet' }));
-
-    setChildren(root, fileSection, routineSection(), pathSection);
+  // A small picture of an auto: its paths on the field, and a dot where it starts.
+  function thumbnail(auto) {
+    const m = fromFile(auto), n = size();
+    const start = m.paths.length ? point(m.paths[0].pts[0], m) : m.points[0];
+    return s('svg', { class: 'thumb', viewBox: `0 0 ${n} ${n}`, 'aria-hidden': 'true' }, 
+      m.paths.map((p) => s('polyline', { points: (samples(m, p) || []).map((q) => `${q.x},${flipY(q.y)}`).join(' ') })),
+      start && s('circle', { cx: start.x, cy: flipY(start.y), r: 3 }));
   }
 
-  function askName(copy) {
-    const same = S.newFile.open && S.newFile.copy === copy;
-    S.newFile = { open: !same, copy, error: '' };
-    renderSidebar();
-    $('#new-name')?.focus();
+  function autoCard(auto) {
+    const { name } = auto;
+    return h('li', { class: 'auto' },
+      h('button', { type: 'button', class: 'open', 'aria-label': `Open ${name}`, onclick: () => openCard(name).catch(fail) }, thumbnail(auto)),
+      h('div', { class: 'auto-foot' }, autoName(name),
+        h('button', { type: 'button', class: 'icon', disabled: auto.locked, title: 'Duplicate', 'aria-label': `Duplicate ${name}`, onclick: () => askName(name) }, icon('duplicate')),
+        h('button', { type: 'button', class: 'icon', title: 'Delete', 'aria-label': `Delete ${name}`, onclick: () => deleteFile(name).catch(fail) }, icon('trash'))),
+      auto.locked && h('div', { class: 'error-text', text: 'Can\'t be read' }));
+  }
+
+  // The name turns into a text box when clicked. Enter or clicking away keeps the change, Esc drops it.
+  function autoName(name) {
+    const rn = S.rename;
+    if (!rn || rn.from !== name) {
+      return h('button', { type: 'button', class: 'name', title: 'Click to rename', onclick: () => { S.rename = { from: name, name, error: '' }; renderAutos(); $('#rename').select(); }, text: name });
+    }
+    return h('div', { class: 'rename' },
+      h('input', {
+        id: 'rename', type: 'text', value: rn.name, autocomplete: 'off', spellcheck: 'false', 'aria-label': `New name for ${name}`,
+        oninput: (e) => { rn.name = e.target.value; },
+        onkeydown: (e) => { if (e.key === 'Enter') renaming = finishRename(rn); },
+        onblur: () => { if (!drawingAutos) renaming = finishRename(rn); },
+      }),
+      rn.error && h('div', { class: 'error-text', role: 'alert', text: rn.error }));
+  }
+
+  let drawingAutos = false; // redrawing the page takes the box away, which is not the person leaving it
+  let renaming = Promise.resolve(null); // the last rename: { from, to }, or null if nothing changed
+  let released = Promise.resolve(); // done when no mouse button is held, so a redraw can't swallow a click
+
+  async function finishRename(rn) {
+    if (S.rename !== rn || rn.busy) return renaming;
+    const to = rn.name.trim();
+    rn.busy = true;
+    let result = null;
+    try {
+      if (to && to !== rn.from) {
+        await api(`/autos/${encodeURIComponent(rn.from)}`, { method: 'POST', body: { name: to } });
+        result = { from: rn.from, to };
+      }
+      if (S.rename === rn) S.rename = null;
+    } catch (err) {
+      rn.error = err.message;
+      rn.busy = false;
+    }
+    released.then(refreshFiles).then(renderAll).catch(fail);
+    return result;
+  }
+
+  // Clicking a card right after typing its new name opens it under that name.
+  async function openCard(name) {
+    const done = await renaming;
+    await openFile(done && done.from === name ? done.to : name);
+  }
+
+  function newCard() {
+    const nf = S.newFile;
+    if (!nf) return h('li', { class: 'auto new' }, h('button', { type: 'button', class: 'open', onclick: () => askName(null) }, icon('plus'), 'New auto'));
+    return h('li', { class: 'auto new' }, h('form', { onsubmit: createFile },
+      h('label', { for: 'new-name', text: nf.copyOf ? `Copy ${nf.copyOf} as` : 'Name the new auto' }),
+      h('input', { id: 'new-name', type: 'text', value: nf.name, autocomplete: 'off', spellcheck: 'false', oninput: (e) => { nf.name = e.target.value; } }),
+      nf.error && h('div', { class: 'error-text', role: 'alert', text: nf.error }),
+      h('div', { class: 'actions' }, h('button', { type: 'submit', class: 'primary', text: 'Create' }),
+        h('button', { type: 'button', onclick: cancelName, text: 'Cancel' }))));
+  }
+
+  function renderAutos() {
+    drawingAutos = true;
+    setChildren($('#autos'), h('h1', { text: 'Autos' }), h('ul', {}, newCard(), S.files.map(autoCard)));
+    drawingAutos = false;
+    // Keeps the cursor in the name when something else redraws the page.
+    const input = $('#rename') || $('#new-name');
+    if (input) { input.focus(); input.setSelectionRange(input.value.length, input.value.length); }
+  }
+
+  function askName(copyOf) {
+    S.rename = null;
+    S.newFile = { copyOf, name: '', error: '' };
+    renderAutos();
+  }
+
+  function cancelName() {
+    S.newFile = null;
+    renderAutos();
   }
 
   async function createFile(e) {
     e.preventDefault();
-    const typed = $('#new-name').value.trim();
+    const nf = S.newFile;
     try {
-      await save();
-      const { name } = await api('/autos', { method: 'POST', body: { name: typed, copyOf: S.newFile.copy ? S.file : undefined } });
-      S.newFile = { open: false, error: '' };
-      await refreshFiles();
+      const { name } = await api('/autos', { method: 'POST', body: { name: nf.name.trim(), copyOf: nf.copyOf || undefined } });
+      S.newFile = null;
       await openFile(name);
     } catch (err) {
-      S.newFile.error = err.message;
-      renderSidebar();
-      $('#new-name').value = typed;
+      nf.error = err.message;
+      renderAll();
     }
   }
 
-  async function deleteFile() {
-    const name = S.file;
-    if (!name || !confirm(`Delete ${name}?\n\nThis permanently deletes ${S.config.dir}/autos/${name}.json`)) return;
-    clearTimeout(S.saveTimer);
-    S.saving = false;
-    try {
-      await api(`/autos/${encodeURIComponent(name)}`, { method: 'DELETE' });
-    } catch (err) {
-      flash(err.message, true);
-      return;
-    }
-    S.file = null;
-    S.model = null;
+  async function deleteFile(name) {
+    if (!await ask(`Delete ${name}?`, 'This deletes the auto for good. You can\'t undo it.', 'Delete auto')) return;
+    await api(`/autos/${encodeURIComponent(name)}`, { method: 'DELETE' });
     await refreshFiles();
-    if (S.files.length) await openFile(S.files[0].name); else renderAll();
+    renderAll();
     flash(`Deleted ${name}`);
   }
+
+  // Back to the page with all autos.
+  async function closeFile() {
+    await save();
+    if (S.offline) { flash('Not saved yet', true); return; }
+    S.file = null;
+    S.model = null;
+    S.selection = null;
+    S.mode = 'select';
+    PL.playing = false;
+    await refreshFiles();
+    renderAll();
+  }
+
+  // ---- sidebar ------------------------------------------------------------
+
+  const renderSidebar = () => setChildren($('#sidebar'), routineSection());
 
   // ---- inspector ----------------------------------------------------------
 
@@ -1161,7 +1295,7 @@
         const v = e.target.value.trim();
         if (v === current) { err.textContent = ''; input.classList.remove('invalid'); return; }
         let problem = '';
-        if (!NAME.test(v)) problem = 'Letters, digits and _ only; must start with a letter.';
+        if (!NAME.test(v)) problem = 'Letters, digits, spaces and _ only; must start with a letter.';
         else if (taken(v)) problem = `"${v}" is already used.`;
         if (problem) { err.textContent = problem; input.classList.add('invalid'); return; }
         onCommit(v);
@@ -1170,8 +1304,8 @@
     return h('div', {}, input, err);
   }
 
-  function pointSelect(current, onChange) {
-    return h('select', { disabled: readonly(), onchange: (e) => onChange(e.target.value) },
+  function pointSelect(current, onChange, label) {
+    return h('select', { 'aria-label': label, disabled: readonly(), onchange: (e) => onChange(e.target.value) },
       S.model.points.filter((p) => !isControl(p.name) || p.name === current)
         .map((p) => h('option', { value: p.name, selected: p.name === current, text: p.name })));
   }
@@ -1181,45 +1315,40 @@
       h('button', { type: 'button', class: value === current ? 'active' : '', disabled: readonly(), onclick: () => onPick(value), text: label })));
   }
 
-  const HEADING_LABELS = [
-    ['linear', 'Linear'],
-    ['constant', 'Constant'],
-    ['tangent', 'Tangent'],
-    ['reverseTangent', 'Reverse tangent'],
-    ['facing', 'Face a point'],
-  ];
+  const addButton = (label, disabled, onclick, title = label) => h('button', { type: 'button', class: 'icon', disabled, title, 'aria-label': label, onclick }, icon('plus'));
+
+  const removeButton = (label, disabled, onclick) => h('button', { type: 'button', class: 'icon remove', disabled, title: label, 'aria-label': label, onclick }, icon('close'));
+
+  // What is selected: its name, editable in place, and a button that deletes it.
+  const inspectorHead = (name, trash) => h('div', { class: 'title' }, name,
+    h('button', { type: 'button', class: 'icon', disabled: trash.disabled, title: trash.title, 'aria-label': trash.title, onclick: trash.onclick }, icon('trash')));
+
+  const labelled = (text, control) => h('label', { class: 'labelled' }, h('span', { text }), control);
+  const between = (a, b) => h('div', { class: 'between' }, a, h('span', { class: 'arrow', 'aria-hidden': 'true', text: '→' }), b);
+  const xy = (p) => [numberInput(p.x, (v) => edit(() => { p.x = round1(v); fitPoint(p); })), numberInput(p.y, (v) => edit(() => { p.y = round1(v); fitPoint(p); }))];
 
   function renderInspector() {
     const root = $('#inspector');
     const m = S.model;
     const sel = S.selection;
-    if (!m || !sel) {
-      setChildren(root, h('div', { class: 'help' },
-        h('h3', { text: 'Nothing selected' }),
-        h('p', { text: 'Select a path or point on the field or in the list. Changes are saved as you make them.' }),
-        h('dl', {},
-          [['P', 'Draw new paths'], ['Esc', 'Stop drawing / deselect'], ['Drag', 'Move a point'], ['Shift', 'Whole inches · free heading'],
-            ['Dbl-click', 'Add a control point to a path'], ['Space', 'Play the auto'], ['Arrows', 'Nudge selected point'], ['Delete', 'Remove selection'], [/^Mac/.test(navigator.platform) ? '⌘Z' : 'Ctrl+Z', 'Undo (Shift: redo)']]
-            .flatMap(([k, v]) => [h('dt', { text: k }), h('dd', { text: v })]))));
-      return;
-    }
+    $('#details').hidden = !m || !sel;
+    if (!m || !sel) { setChildren(root); return; }
 
     if (sel.type === 'point') {
       const p = point(sel.name);
       if (!p) return setChildren(root);
       const ctrl = isControl(p.name);
-      const used = roles(p.name).map((r) => r.path.name);
+      const uses = roles(p.name), used = uses.map((r) => r.path.name);
+      const inUse = uses.some((r) => !r.interior || r.heading);
+      const [x, y] = xy(p);
       setChildren(root,
-        h('div', { class: 'title' }, h('span', { text: ctrl ? 'Control point' : 'Point' })),
-        row('Name', nameInput(p.name, (v) => m.points.some((x) => x.name === v) || m.paths.some((x) => x.name === v), (v) => renamePoint(p.name, v))),
-        row('X', numberInput(p.x, (v) => edit(() => { p.x = round1(v); fitPoint(p); }))),
-        row('Y', numberInput(p.y, (v) => edit(() => { p.y = round1(v); fitPoint(p); }))),
-        !ctrl && row('Heading', numberInput(p.h, (v) => edit(() => { p.h = normDeg(Math.round(v * 10) / 10); fitPoint(p); }), 1)),
+        inspectorHead(nameInput(p.name, (v) => m.points.some((q) => q.name === v) || m.paths.some((q) => q.name === v), (v) => renamePoint(p.name, v)),
+          { disabled: readonly() || inUse, title: inUse ? `Can't delete: used by ${used.join(', ')}` : 'Delete point', onclick: () => deletePoint(p.name) }),
+        h('div', { class: 'numbers' }, labelled('X', x), labelled('Y', y),
+          !ctrl && labelled('Heading', numberInput(p.h, (v) => edit(() => { p.h = normDeg(Math.round(v * 10) / 10); fitPoint(p); }), 1))),
         row('Used by', used.length
           ? h('div', {}, used.map((n, i) => [i ? ', ' : '', h('button', { type: 'button', class: 'link', onclick: () => { S.selection = { type: 'path', name: n }; renderAll(); }, text: n })]))
-          : h('span', { class: 'muted', text: 'nothing' })),
-        h('div', { class: 'actions' },
-          h('button', { type: 'button', class: 'danger', disabled: readonly(), onclick: () => deletePoint(p.name), text: ctrl ? 'Remove control point' : 'Delete point' })));
+          : h('span', { class: 'muted', text: 'nothing' })));
       return;
     }
 
@@ -1229,35 +1358,27 @@
     const hd = p.heading || { mode: 'default' };
     const controls = p.pts.slice(1, -1);
 
-    const headingParams = [];
-    if (hd.mode === 'linear') {
-      headingParams.push(
-        row('From', pointSelect(hd.from, (v) => edit(() => { p.heading.from = v; }))),
-        row('To', pointSelect(hd.to, (v) => edit(() => { p.heading.to = v; }))));
-    } else if (hd.mode === 'constant' || hd.mode === 'facing') {
-      headingParams.push(row('Point', pointSelect(hd.point, (v) => edit(() => { p.heading.point = v; }))));
-    }
-
     setChildren(root,
-      h('div', { class: 'title' }, h('span', { text: 'Path' })),
-      row('Name', nameInput(p.name, (v) => m.paths.some((x) => x.name === v), (v) => renamePath(p.name, v))),
-      row('Start', pointSelect(first, (v) => setEndpoint(p.name, 0, v))),
-      row('End', pointSelect(last, (v) => setEndpoint(p.name, 1, v))),
-      row('Controls', h('div', { class: 'controls-list' },
-        controls.map((n) => h('div', { class: 'item' },
-          h('button', { type: 'button', class: 'link', onclick: () => { S.selection = { type: 'point', name: n }; renderAll(); }, text: n }),
-          h('button', { type: 'button', class: 'small', disabled: readonly(), onclick: () => deletePoint(n), 'aria-label': `Remove ${n}`, text: 'Remove' }))),
-        h('div', {}, h('button', { type: 'button', class: 'small', disabled: readonly(), onclick: addControlToSelected, text: 'Add control point' })),
-        !controls.length && h('div', { class: 'muted', text: 'None, so this is a straight line. Double-click the path to add one.' })), 'top'),
+      inspectorHead(nameInput(p.name, (v) => m.paths.some((x) => x.name === v), (v) => renamePath(p.name, v)),
+        { disabled: readonly(), title: 'Delete path', onclick: () => deletePath(p.name) }),
+      between(labelled('Start', pointSelect(first, (v) => setEndpoint(p.name, 0, v))), labelled('End', pointSelect(last, (v) => setEndpoint(p.name, 1, v)))),
+      hd.mode === 'linear'
+        ? between(labelled('Heading from', pointSelect(hd.from, (v) => edit(() => { p.heading.from = v; }))), labelled('Heading to', pointSelect(hd.to, (v) => edit(() => { p.heading.to = v; }))))
+        : row('Heading', h('button', { type: 'button', class: 'small', disabled: readonly(), onclick: () => makeHeadingLinear(p.name), text: 'Change to linear' })),
       h('hr', { class: 'rule' }),
-      row('Heading', h('select', { disabled: readonly(), onchange: (e) => setHeadingMode(p.name, e.target.value) },
-        hd.mode === 'default' && h('option', { value: 'default', selected: true, text: 'Not set (Pedro default)' }),
-        HEADING_LABELS.map(([v, label]) => h('option', { value: v, selected: v === hd.mode, text: label }))), 'top'),
-      headingParams,
+      h('div', { class: 'section-head' }, h('span', { text: 'Control points' }), addButton('Add control point', readonly(), addControlToSelected)),
+      controls.map((n) => {
+        const [x, y] = xy(point(n));
+        x.setAttribute('aria-label', `${n} x`);
+        y.setAttribute('aria-label', `${n} y`);
+        return h('div', { class: 'event' },
+          h('div', { class: 'event-head' },
+            h('button', { type: 'button', class: 'link', onclick: () => { S.selection = { type: 'point', name: n }; renderAll(); }, text: n }),
+            removeButton(`Remove ${n}`, readonly(), () => deletePoint(n))),
+          h('div', { class: 'event-head' }, h('span', { class: 'muted', text: 'X' }), x, h('span', { class: 'muted', text: 'Y' }), y));
+      }),
       hd.mode !== 'default' && headingTargetsSection(p),
-      eventsSection(p),
-      h('div', { class: 'actions' },
-        h('button', { type: 'button', class: 'danger', disabled: readonly(), onclick: () => deletePath(p.name), text: 'Delete path' })));
+      eventsSection(p));
   }
 
   // Heading targets: the robot is facing `deg` by `at` of the way along the path, then heads on
@@ -1271,10 +1392,9 @@
       set((hs) => hs.push({ at: 0.5, deg: normDeg(Math.round(guess / 90) * 90) }));
     };
     return [
-      h('hr', { class: 'rule' }),
       h('div', { class: 'section-head' }, h('span', { text: 'Heading targets' }),
-        h('button', { type: 'button', class: 'small', disabled: readonly(), onclick: add, text: 'Add' })),
-      list.length ? list.map((t) => h('div', { class: 'event' },
+        addButton('Add heading target', readonly(), add)),
+      list.map((t) => h('div', { class: 'event' },
         h('div', { class: 'event-head' },
           h('span', { class: 'muted', text: 'At' }),
           h('input', {
@@ -1282,15 +1402,14 @@
             onchange: (e) => { const v = parseFloat(e.target.value); if (Number.isFinite(v)) set(() => { t.at = clamp(v, 1, 99) / 100; }); else renderAll(); },
           }),
           h('span', { class: 'muted', text: '%' }),
-          h('button', { type: 'button', class: 'small', disabled: readonly(), 'aria-label': 'Remove', onclick: () => set((hs) => hs.splice(hs.indexOf(t), 1)), text: '×' })),
+          removeButton('Remove heading target', readonly(), () => set((hs) => hs.splice(hs.indexOf(t), 1)))),
         h('div', { class: 'event-head' },
           h('span', { class: 'muted', text: 'Face' }),
           h('input', {
             type: 'number', step: 1, value: String(Math.round(t.deg * 10) / 10), disabled: readonly(), 'aria-label': 'Heading, degrees',
             onchange: (e) => { const v = parseFloat(e.target.value); if (Number.isFinite(v)) set(() => { t.deg = normDeg(Math.round(v * 10) / 10); }); else renderAll(); },
           }),
-          h('span', { class: 'muted', text: '°' }))))
-        : h('div', { class: 'muted', text: 'Turn the robot to face a heading part-way along this path, then on to the path\'s end heading.' }),
+          h('span', { class: 'muted', text: '°' })))),
     ];
   }
 
@@ -1307,24 +1426,23 @@
     if (!step) {
       return [h('hr', { class: 'rule' }),
         h('div', { class: 'muted', text: 'This path is not in the routine.' }),
-        h('div', { class: 'actions' }, h('button', { type: 'button', disabled: !routineEditable(), onclick: () => addStep(`path:${p.name}`), text: 'Add to routine' }))];
+        h('div', { class: 'actions' }, h('button', { type: 'button', disabled: !routineEditable(), onclick: () => addStep({ type: 'path', path: p.name, events: [] }), text: 'Add to routine' }))];
     }
     const ed = routineEditable();
-    const remove = (e) => h('button', { type: 'button', class: 'small', disabled: !ed, 'aria-label': 'Remove', onclick: () => editSteps(() => { step.events.splice(step.events.indexOf(e), 1); }), text: '×' });
+    const remove = (e) => removeButton('Remove', !ed, () => editSteps(() => { step.events.splice(step.events.indexOf(e), 1); }));
     const markers = step.events.filter((e) => e.type === 'marker');
     const zones = step.events.filter((e) => e.type === 'zone');
 
     return [
-      h('hr', { class: 'rule' }),
-      h('div', { class: 'section-head' }, h('span', { text: 'Markers' }),
-        h('button', { type: 'button', class: 'small', disabled: !ed || !S.config.commands.length, title: S.config.commands.length ? '' : 'Register a command in your robot code first', onclick: () => editSteps(() => { step.events.push({ type: 'marker', at: 0.5, command: cmdIn(S.config.commands[0]) }); }), text: 'Add' })),
-      markers.length ? markers.map((e) => h('div', { class: 'event' },
+      h('div', { class: 'section-head' }, h('span', { text: 'Event markers' }),
+        addButton('Add event marker', !ed || !S.config.commands.length, () => editSteps(() => { step.events.push({ type: 'marker', at: 0.5, command: cmdIn(S.config.commands[0]) }); }),
+          S.config.commands.length ? 'Add event marker' : 'Register a command in your robot code first')),
+      markers.map((e) => h('div', { class: 'event' },
         h('div', { class: 'event-head' }, h('span', { class: 'muted', text: 'At' }), pctInput(e.at, (v) => editSteps(() => { e.at = v; }), 'Position, percent'), h('span', { class: 'muted', text: '%' }), remove(e)),
-        commandSelect(e.command, (c) => editSteps(() => { e.command = c; }), false)))
-        : h('div', { class: 'muted', text: 'Run a command when the robot passes a point on this path.' }),
+        commandSelect(e.command, (c) => editSteps(() => { e.command = c; })))),
       h('div', { class: 'section-head spaced' }, h('span', { text: 'Speed zones' }),
-        h('button', { type: 'button', class: 'small', disabled: !ed, onclick: () => editSteps(() => { step.events.push({ type: 'zone', from: 0.3, to: 0.6, speed: 0.5 }); }), text: 'Add' })),
-      zones.length ? zones.map((e) => h('div', { class: 'event' },
+        addButton('Add speed zone', !ed, () => editSteps(() => { step.events.push({ type: 'zone', from: 0.3, to: 0.6, speed: 0.5 }); }))),
+      zones.map((e) => h('div', { class: 'event' },
         h('div', { class: 'event-head' },
           h('span', { class: 'muted', text: 'From' }), pctInput(e.from, (v) => editSteps(() => { e.from = Math.min(v, e.to - 0.01); }), 'Zone start, percent'),
           h('span', { class: 'muted', text: 'to' }), pctInput(e.to, (v) => editSteps(() => { e.to = Math.max(v, e.from + 0.01); }), 'Zone end, percent'),
@@ -1333,8 +1451,7 @@
           h('input', {
             type: 'number', min: 1, max: 100, step: 1, value: String(Math.round(e.speed * 100)), disabled: !ed, 'aria-label': 'Max speed, percent of full speed',
             onchange: (ev) => { const v = parseFloat(ev.target.value); if (v > 0) editSteps(() => { e.speed = clamp(v, 1, 100) / 100; }); else renderAll(); },
-          }), h('span', { class: 'muted', text: '% speed' }))))
-        : h('div', { class: 'muted', text: 'Cap the robot\'s speed (as a percent of full speed) between two points on this path.' }),
+          }), h('span', { class: 'muted', text: '% speed' })))),
     ];
   }
 
@@ -1352,19 +1469,25 @@
     } else if (m && m.locked) {
       setChildren(banner, h('strong', { text: `${S.file} can't be read, so it won't be changed. ` }), m.issues[0]);
     }
-    $('#undo').disabled = readonly() || !S.undo.length;
-    $('#redo').disabled = readonly() || !S.redo.length;
     $('#hint').textContent = S.mode === 'add'
       ? 'Click to place the next point · click an existing point to reuse it · Esc to finish'
-      : '';
+      : m && !m.locked && !m.paths.length ? 'Press P, then click on the field to draw a path' : '';
+    $('#back').hidden = $('#auto-name').hidden = !S.file;
+    $('#logo').hidden = $('#app-name').hidden = $('#project').hidden = !!S.file;
+    $('#auto-name').textContent = S.file || '';
   }
 
   function renderAll() {
+    buildTimeline(); // first, because the rest shows where the robot would hit something
+    $('#autos').hidden = !!S.file;
+    $('main').hidden = !S.file;
+    if (!S.file) { renderAutos(); renderChrome(); renderRobot(); renderPlayerChrome(); return; }
     renderSidebar();
     renderField();
     renderInspector();
     renderChrome();
-    rebuildPlayer();
+    renderRobot();
+    renderPlayerChrome();
   }
 
   // ---- files / live updates -----------------------------------------------
@@ -1380,13 +1503,13 @@
     await save();
     S.model = fromFile(await api(`/autos/${encodeURIComponent(name)}`));
     S.file = name;
+    S.rename = null;
     S.selection = null;
     S.selStep = null;
     S.undo = [];
     S.redo = [];
     S.mode = 'select';
     $('#field').classList.remove('adding');
-    store.set(`pathviz.auto:${S.config.project.root}`, name);
     setStatus('');
     PL.time = 0;
     PL.playing = false;
@@ -1403,7 +1526,6 @@
       S.redo = [];
       flash('Updated from disk');
     }
-    if (!S.file && S.files.length) return openFile(S.files[0].name);
     renderAll();
   }
 
@@ -1431,13 +1553,10 @@
     S.config = config;
     const { robot } = config.settings;
     S.robot = { w: robot.width, l: robot.length };
-    $('#robotW').value = robot.width;
-    $('#robotL').value = robot.length;
     $('#project').textContent = config.project.name;
     $('#project').title = `${config.project.root}\nClick to open another project`;
-    $('#bar').hidden = !(robot.rearExtension > 0);
     document.title = `${config.project.name} - Path Visualizer`;
-    if (!before || before.settings.fieldSize !== config.settings.fieldSize) buildField(); else applyView();
+    if (!before || before.settings.fieldSize !== config.settings.fieldSize) buildField();
     renderAll();
     if ($('#settings').open) renderLibrary();
   }
@@ -1452,8 +1571,11 @@
     S.file = null;
     S.model = null;
     S.selection = null;
-    S.view = null;
+    S.files = [];
+    S.newFile = null;
+    S.rename = null;
     S.config = null;
+    $('#settings').close();
     applyConfig(config);
     $('#welcome').close();
     await startProject();
@@ -1461,26 +1583,24 @@
 
   async function startProject() {
     await refreshFiles();
-    const last = store.get(`pathviz.auto:${S.config.project.root}`, null);
-    const start = S.files.find((f) => f.name === last) || S.files[0];
-    if (start) await openFile(start.name); else renderAll();
+    renderAll();
   }
 
-  async function showWelcome() {
+  // The system's folder window. null if it was closed without picking one.
+  async function pickFolder() {
+    return window.pathvizDesktop ? window.pathvizDesktop.pickFolder() : (await api('/folder', { method: 'POST' })).folder;
+  }
+
+  async function showWelcome(problem = '') {
     const { recent } = await api('/project');
     const dialog = $('#welcome');
-    const error = h('div', { class: 'error-text', role: 'alert' });
+    const error = h('div', { class: 'error-text', role: 'alert', text: problem });
     const go = (folder) => openProject(folder).catch((e) => { error.textContent = e.message; });
-    const native = window.pathvizDesktop;
     const others = recent.filter((r) => !S.config || r !== S.config.project.root);
     setChildren(dialog,
       h('h2', { text: 'Open a robot project' }),
       h('p', { class: 'muted', text: 'Pick your FTC project folder, the one with TeamCode in it.' }),
-      native
-        ? h('button', { type: 'button', class: 'primary', onclick: async () => { const f = await native.pickFolder(); if (f) go(f); }, text: 'Choose folder…' })
-        : h('form', { class: 'new-file', onsubmit: (e) => { e.preventDefault(); go(e.target.elements.folder.value.trim()); } },
-          h('input', { name: 'folder', type: 'text', placeholder: 'Full path of the project folder', 'aria-label': 'Project folder', spellcheck: 'false' }),
-          h('button', { type: 'submit', text: 'Open' })),
+      h('button', { type: 'button', class: 'primary', onclick: () => pickFolder().then((f) => f && go(f)).catch((e) => { error.textContent = e.message; }), text: 'Choose folder…' }),
       error,
       others.length > 0 && [h('div', { class: 'section-head spaced' }, h('span', { text: 'Recent' })),
         h('ul', { class: 'recent' }, others.map((r) => h('li', {}, h('button', { type: 'button', onclick: () => go(r) },
@@ -1511,27 +1631,35 @@ public static void autos(OpModeManager manager) {
     AutoOpModes.with(Robot::new).register(manager);
 }`;
 
-  function renderLibrary(synced = false) {
-    const { library: lib, codeCommands } = S.config;
-    const error = h('div', { class: 'error-text', role: 'alert' });
-    const install = async () => { try { applyConfig(await api('/library', { method: 'POST' })); renderLibrary(true); } catch (e) { error.textContent = e.message; } };
-    setChildren($('#library'),
-      h('h3', { text: 'Robot library' }),
-      h('p', {}, !lib.installed ? `Not installed in this project. Installing copies pathviz.jar into the module's libs folder and adds ${['it', ...lib.missing].join(', ')} to its build.gradle.`
-        : !lib.current ? 'This project has a different version than this app.' : lib.missing.length ? `Installed, but this project is missing ${lib.missing.join(', ')}.` : 'Installed.'),
-      lib.outdated.length > 0 && h('p', { class: 'error-text', text: `${lib.outdated.join(' and ')} in this project is too old for the library. It needs Pedro Pathing 3 and NextFTC v2.` }),
-      (!lib.current || lib.missing.length > 0) && !lib.outdated.length && h('button', { type: 'button', class: 'primary', onclick: install, text: !lib.installed ? 'Install library' : !lib.current ? 'Update library' : 'Add what\'s missing' }),
-      synced && h('p', { text: 'Done. Now click Sync Now in Android Studio.' }),
-      error,
-      !lib.configured && h('details', { open: lib.installed }, h('summary', { text: 'Code to add to your robot' }),
-        h('pre', { text: SETUP_CODE })),
-      h('p', { class: 'muted', text: codeCommands.length ? `Commands found in your code: ${codeCommands.join(', ')}` : 'No NamedCommands.register("…") calls found in your code yet.' }));
+  function showSetupCode() {
+    const dialog = $('#setup');
+    setChildren(dialog, h('h2', { text: 'Add this to your robot class' }), h('pre', { text: SETUP_CODE }),
+      h('div', { class: 'actions' }, h('button', { type: 'button', class: 'primary', onclick: () => dialog.close(), text: 'Done' })));
+    dialog.showModal();
   }
+
+  // The button is there while the project still needs something.
+  function renderLibrary(installed = false) {
+    const { library: lib } = S.config;
+    const note = (text, error) => h('p', { class: error ? 'error-text' : 'muted', role: 'status', text });
+    const install = async () => {
+      try { applyConfig(await api('/library', { method: 'POST' })); renderLibrary(true); } catch (e) { $('#library-note').replaceChildren(note(e.message, true)); }
+    };
+    const needed = !lib.current || lib.missing.length > 0;
+    setChildren($('#library'), needed && !lib.outdated.length ? h('button', { type: 'button', class: 'primary', onclick: install, text: 'Install dependencies' })
+      : h('span', { class: 'muted', text: lib.outdated.length ? 'Needs an update' : 'Installed' }));
+    setChildren($('#library-note'), lib.outdated.length ? note(`${lib.outdated.join(' and ')} in this project is too old. Update to Pedro Pathing 3 and NextFTC v2.`, true)
+      : installed && note('Now click Sync Now in Android Studio.'));
+  }
+
+  const SHORTCUTS = [['P', 'Draw new paths'], ['Esc', 'Stop drawing / deselect'], ['Click', 'Select a path or point'], ['Drag', 'Move a point'],
+    ['Shift', 'Whole inches · free heading'], ['Double-click', 'Add a control point to a path'], ['Space', 'Play the auto'], ['Arrows', 'Nudge the selected point'],
+    ['Delete', 'Remove what is selected'], [/^Mac/.test(navigator.platform) ? '⌘Z' : 'Ctrl+Z', 'Undo (Shift: redo)']];
 
   function openSettings() {
     const dialog = $('#settings');
-    const c = S.config, st = c.settings;
-    const field = (label, control, note) => h('label', { class: 'field' }, h('span', { text: label }), control, note && h('span', { class: 'muted', text: note }));
+    const { settings: st, codeMotion, project } = S.config;
+    const field = (label, control) => h('label', { class: 'field' }, h('span', { text: label }), control);
     const number = (name, value, placeholder) => h('input', { name, type: 'number', step: 'any', min: 0, value: value ?? '', placeholder: placeholder ?? '' });
     const choice = (name, value, options) => h('select', { name }, options.map(([v, text]) => h('option', { value: v, selected: v === value, text })));
     const error = h('div', { class: 'error-text', role: 'alert' });
@@ -1545,12 +1673,13 @@ public static void autos(OpModeManager manager) {
       const set = {};
       for (const [k] of motion) if (f[k].value !== '') set[k] = val(k);
       try {
+        await save(); // the server redraws the autos when the alliance changes
         await saveSettings({
-          drawnAlliance: f.drawnAlliance.value, symmetry: f.symmetry.value, fieldSize: val('fieldSize'), eventLeadSeconds: val('eventLeadSeconds'),
-          robot: { ...S.config.settings.robot, rearExtension: val('rearExtension') },
+          drawnAlliance: f.drawnAlliance.value, fieldSize: val('fieldSize'), eventLeadSeconds: val('eventLeadSeconds'),
+          robot: { width: val('robotWidth'), length: val('robotLength') },
           teleops: { red: f.redTeleop.value.trim(), blue: f.blueTeleop.value.trim() },
           motion: set,
-          commands: f.commands.value.split('\n').map((x) => x.trim()).filter(Boolean),
+          collisions: { ...S.config.settings.collisions, on: f.collisions.checked },
         });
         dialog.close();
       } catch (err) { error.textContent = err.message; }
@@ -1558,28 +1687,53 @@ public static void autos(OpModeManager manager) {
 
     setChildren(dialog,
       h('h2', { text: 'Project settings' }),
-      h('p', { class: 'muted', text: `Saved in ${c.dir}/settings.json, so your team shares them.` }),
-      h('div', { id: 'library' }),
       h('form', { onsubmit: submit },
+        h('h3', { text: 'Project' }),
+        h('div', { class: 'field' }, h('span', { text: 'Project folder' }),
+          h('div', { class: 'project-row' }, h('span', { class: 'folder', title: project.root, text: project.name }),
+            h('button', { type: 'button', onclick: changeProject, text: 'Change project' }))),
+        h('div', { class: 'field' }, h('span', { text: 'Dependencies' }), h('div', { id: 'library' })),
+        h('div', { id: 'library-note' }),
         h('h3', { text: 'Alliances' }),
-        field('Autos are drawn for', choice('drawnAlliance', st.drawnAlliance, [['red', 'Red'], ['blue', 'Blue']]), 'Changing this does not redraw existing autos: they become the other alliance\'s.'),
-        field('The other alliance is', choice('symmetry', st.symmetry, [['rotate', 'Turned half way round the field center'], ['mirrorX', 'Mirrored left to right'], ['mirrorY', 'Mirrored bottom to top'], ['none', 'The same (no change)']]),
-          'Depends on the season\'s field. Check with the Red / Blue buttons above the field.'),
-        field('Teleop after red autos', h('input', { name: 'redTeleop', value: st.teleops.red, spellcheck: 'false' }), 'Its name on the Driver Station, which then selects it for you. Leave empty for none.'),
-        field('Teleop after blue autos', h('input', { name: 'blueTeleop', value: st.teleops.blue, spellcheck: 'false' })),
+        field('Autos are drawn for', choice('drawnAlliance', st.drawnAlliance, [['red', 'Red'], ['blue', 'Blue']])),
+        field('Teleop after red autos', h('input', { type: 'text', name: 'redTeleop', value: st.teleops.red, spellcheck: 'false' })),
+        field('Teleop after blue autos', h('input', { type: 'text', name: 'blueTeleop', value: st.teleops.blue, spellcheck: 'false' })),
         h('h3', { text: 'Field and robot' }),
+        field('Robot width (in)', number('robotWidth', st.robot.width)),
+        field('Robot length (in)', number('robotLength', st.robot.length)),
         field('Field size (in)', number('fieldSize', st.fieldSize)),
-        field('Sticks out the back (in)', number('rearExtension', st.robot.rearExtension), '0 if nothing does. Only drawn, not used for limits.'),
-        field('Fire markers early by (s)', number('eventLeadSeconds', st.eventLeadSeconds), 'Makes up for loop and servo delay. Used on the robot too.'),
+        field('Fire event markers early by (s)', number('eventLeadSeconds', st.eventLeadSeconds)),
+        h('div', { class: 'field' }, h('label', { for: 'collisions-on', text: 'Warn about collisions' }),
+          h('div', { class: 'collisions-row' }, h('input', { id: 'collisions-on', name: 'collisions', type: 'checkbox', checked: st.collisions.on }),
+            h('button', { type: 'button', onclick: openCollisions, text: 'Edit collisions' }))),
         h('h3', { text: 'Playback speed' }),
-        h('p', { class: 'muted', text: 'Leave empty to use your Pedro constants where the app finds them. Only affects the preview.' }),
-        motion.map(([k, label]) => field(label, number(k, st.motion[k], c.codeMotion[k]))),
-        h('h3', { text: 'Extra commands' }),
-        field('One name per line', h('textarea', { name: 'commands', rows: 3, spellcheck: 'false' }, st.commands.join('\n')), 'Only for names the app can\'t find in your code, or that you plan to add.'),
-        error,
-        h('div', { class: 'actions' }, h('button', { type: 'submit', class: 'primary', text: 'Save' }), h('button', { type: 'button', onclick: () => dialog.close(), text: 'Cancel' }))));
+        motion.map(([k, label]) => field(label, number(k, st.motion[k], Number(codeMotion[k].toPrecision(3))))),
+        h('h3', { text: 'Keyboard and mouse' }),
+        h('dl', { class: 'keys' }, SHORTCUTS.map(([k, v]) => [h('dt', { text: k }), h('dd', { text: v })])),
+        h('div', { class: 'actions sticky' }, error, h('span', { class: 'unsaved', role: 'alert' }),
+          h('button', { type: 'submit', class: 'primary', text: 'Save' }), h('button', { type: 'button', class: 'cancel', onclick: () => dialog.close(), text: 'Cancel' }))));
     renderLibrary();
+    settingsAsOpened = settingsValues();
     dialog.showModal();
+  }
+
+  let settingsAsOpened = '';
+  const settingsValues = () => JSON.stringify([...new FormData($('#settings form'))]);
+
+  // Another project has its own settings, so changes to these have to be saved or dropped first.
+  async function changeProject() {
+    if (settingsValues() !== settingsAsOpened) { leaveSettings(); return; }
+    try {
+      const folder = await pickFolder();
+      if (folder) await openProject(folder);
+    } catch (e) { await showWelcome(e.message); }
+  }
+
+  // Clicking outside or pressing Esc closes the settings, unless that would lose changes.
+  function leaveSettings() {
+    if (settingsValues() === settingsAsOpened) { $('#settings').close(); return; }
+    $('#settings .unsaved').textContent = 'You have unsaved changes.';
+    $('#settings .cancel').textContent = 'Discard';
   }
 
   // ---- playback -----------------------------------------------------------
@@ -1590,13 +1744,11 @@ public static void autos(OpModeManager manager) {
   const TAU = Math.PI * 2;
   const norm = (a) => ((a % TAU) + TAU) % TAU;
   const normSigned = (a) => { const n = norm(a); return n >= Math.PI ? n - TAU : n; };
-  const PL = { seq: 'steps', timeline: null, time: 0, playing: false, rate: 1, last: 0 };
+  const PL = { seq: 'steps', timeline: null, hits: new Map(), time: 0, playing: false, rate: 1, last: 0 };
 
-  // The steps as playback: commands are labels, waits hold the robot.
-  const playStep = (st) => (st.type === 'path' ? { type: 'path', name: st.path, events: st.events }
-    : st.type === 'wait' ? { type: 'wait', seconds: st.seconds } : { type: 'state', name: st.value });
-
-  const currentSteps = () => (PL.seq === 'steps' ? routineOf().steps.map(playStep) : S.model.paths.map((p) => ({ type: 'path', name: p.name })));
+  // Commands take no time in the preview, so only paths and waits count.
+  const currentSteps = () => (PL.seq === 'steps' ? routineOf().steps.filter((st) => isSet(st) && st.type !== 'command')
+    .map((st) => (st.type === 'path' ? { type: 'path', name: st.path, events: st.events } : st)) : S.model.paths.map((p) => ({ type: 'path', name: p.name })));
 
   function posAt(seg, f) {
     const target = f * seg.len;
@@ -1690,36 +1842,13 @@ public static void autos(OpModeManager manager) {
     return { v, tc };
   }
 
-  // When a marker fires: the library runs it once progress + speed * lead reaches the marker, so it
-  // goes off a little early, by the distance covered in eventLeadSeconds.
-  function markerTime(seg, at) {
-    const lead = S.config.settings.eventLeadSeconds;
-    for (let i = 0; i < seg.cum.length; i++) {
-      if (seg.cum[i] + seg.v[i] * lead >= at * seg.len) return seg.tc[i] * seg.scale;
-    }
-    return seg.dur;
-  }
-
-  function speedAt(seg, f) {
-    const target = f * seg.len;
-    const { cum, v } = seg;
-    let lo = 0, hi = cum.length - 1;
-    while (hi - lo > 1) {
-      const mid = (lo + hi) >> 1;
-      if (cum[mid] <= target) lo = mid; else hi = mid;
-    }
-    const u = clamp((target - cum[lo]) / (cum[hi] - cum[lo] || 1), 0, 1);
-    return v[lo] + (v[hi] - v[lo]) * u;
-  }
-
-  function rebuildPlayer() {
+  function buildTimeline() {
     const m = S.model;
-    if (!m) { PL.timeline = null; renderRobot(); renderPlayerChrome(); return; }
-    const segs = [], states = [], waits = [];
+    if (!m) { PL.timeline = null; PL.hits = new Map(); return; }
+    const segs = [];
     let t = 0, heading = null;
     for (const step of currentSteps()) {
-      if (step.type === 'state') { states.push({ t, name: step.name }); continue; }
-      if (step.type === 'wait') { waits.push({ t0: t, dur: step.seconds }); t += step.seconds; continue; }
+      if (step.type === 'wait') { t += step.seconds; continue; }
       const p = pathNamed(step.name);
       const raw = p && samples(m, p, 200);
       const pts = raw && dense(raw);
@@ -1727,21 +1856,195 @@ public static void autos(OpModeManager manager) {
       const cum = [0];
       for (let i = 1; i < pts.length; i++) cum.push(cum[i - 1] + Math.hypot(pts[i].x - pts[i - 1].x, pts[i].y - pts[i - 1].y));
       const len = cum[cum.length - 1];
-      const events = step.events || [];
-      const zones = events.filter((e) => e.type === 'zone');
+      const zones = (step.events || []).filter((e) => e.type === 'zone');
       const { v, tc } = speedProfile(cum, zones);
       const dur = Math.max(tc[tc.length - 1], 0.2);
       const seg = { path: p, t0: t, dur, pts, cum, tc, v, len, zones, scale: dur / (tc[tc.length - 1] || 1), entering: heading ?? rad(point(p.pts[0]).h) };
       heading = headingAt(seg, 1);
-      for (const e of events) if (e.type === 'marker') states.push({ t: t + markerTime(seg, e.at), name: cmdLabel(e.command) });
       segs.push(seg);
       t += dur;
     }
-    states.sort((a, b) => a.t - b.t);
-    PL.timeline = { segs, states, waits, total: t };
+    PL.timeline = { segs, total: t };
     PL.time = Math.min(PL.time, t);
-    renderRobot();
-    renderPlayerChrome();
+    findHits();
+  }
+
+  // ---- collisions -----------------------------------------------------------
+
+  const collisionBoxes = () => S.config.settings.collisions.boxes || S.config.defaultCollisions;
+
+  // The walls are boxes too, just outside the field. edge is the strip that turns red.
+  function obstacles() {
+    const n = size(), far = 100, long = n + 2 * far, thin = 1.5;
+    return [...collisionBoxes(),
+      { wall: true, x: -far, y: -far, width: far, height: long, edge: { x: -thin, y: 0, width: thin, height: n } },
+      { wall: true, x: n, y: -far, width: far, height: long, edge: { x: n, y: 0, width: thin, height: n } },
+      { wall: true, x: -far, y: -far, width: long, height: far, edge: { x: 0, y: -thin, width: n, height: thin } },
+      { wall: true, x: -far, y: n, width: long, height: far, edge: { x: 0, y: n, width: n, height: thin } }];
+  }
+
+  // Whether the robot at a pose overlaps a box. Only touching it doesn't count.
+  function overlaps(pose, b) {
+    const { w, l } = S.robot;
+    const cos = Math.cos(pose.h), sin = Math.sin(pose.h), c = Math.abs(cos), n = Math.abs(sin);
+    const bw = b.width / 2, bh = b.height / 2, touch = 0.05;
+    const dx = b.x + bw - pose.x, dy = b.y + bh - pose.y;
+    // Two rectangles are apart if they are along any of their sides' directions.
+    return Math.abs(dx) < bw + (l * c + w * n) / 2 - touch && Math.abs(dy) < bh + (l * n + w * c) / 2 - touch
+      && Math.abs(dx * cos + dy * sin) < l / 2 + bw * c + bh * n - touch
+      && Math.abs(dy * cos - dx * sin) < w / 2 + bw * n + bh * c - touch;
+  }
+
+  // Drives the robot along every path being played, about an inch at a time.
+  // PL.hits: path name -> { boxes it hits, stretches: [{ seg, from, to }] of the path where it does }
+  function findHits() {
+    PL.hits = new Map();
+    if (!S.config.settings.collisions.on) return;
+    const boxes = obstacles();
+    for (const seg of PL.timeline.segs) {
+      const n = Math.max(60, Math.ceil(seg.len));
+      const hit = new Set(), stretches = [];
+      let open = null;
+      for (let i = 0; i <= n; i++) {
+        const f = i / n, pose = { ...posAt(seg, f), h: headingAt(seg, f) };
+        const now = boxes.filter((b) => overlaps(pose, b));
+        now.forEach((b) => hit.add(b));
+        if (!now.length) { open = null; continue; }
+        if (!open) stretches.push(open = { seg, from: Math.max(0, f - 0.5 / n) });
+        open.to = Math.min(1, f + 0.5 / n);
+      }
+      if (!hit.size) continue;
+      const all = PL.hits.get(seg.path.name) || { boxes: new Set(), stretches: [] };
+      hit.forEach((b) => all.boxes.add(b));
+      all.stretches.push(...stretches);
+      PL.hits.set(seg.path.name, all);
+    }
+  }
+
+  const boxShape = (b, attrs) => s('rect', { x: b.x, y: flipY(b.y + b.height), width: b.width, height: b.height, ...attrs });
+
+  function hitText(name) {
+    const hit = [...PL.hits.get(name).boxes];
+    return `Hits ${[hit.some((b) => !b.wall) && 'a collision box', hit.some((b) => b.wall) && 'the wall'].filter(Boolean).join(' and ')}`;
+  }
+
+  // The boxes and walls that get hit, and a red glow along the path where it happens.
+  function drawHits() {
+    const hits = [...PL.hits.values()];
+    layers.hits.append(...[...new Set(hits.flatMap((x) => [...x.boxes]))].map((b) => boxShape(b.edge || b, { class: 'hit-box' })),
+      ...hits.flatMap((x) => x.stretches).map((r) => s('polyline', { class: 'hit-path', points: slice(r.seg, r.from, r.to).map((q) => `${q.x},${flipY(q.y)}`).join(' ') })));
+  }
+
+  // The popup for drawing the boxes. Nothing is kept until Save.
+  function openCollisions() {
+    const dialog = $('#collisions'), n = size();
+    const defaults = JSON.stringify(S.config.defaultCollisions);
+    const saved = JSON.stringify(collisionBoxes());
+    let boxes = JSON.parse(saved), sel = null, drag = null;
+    const undo = [], redo = [];
+    const same = () => JSON.stringify(boxes) === saved;
+    const snap = (v) => clamp(Math.round(v * 2) / 2, 0, n);
+
+    const layer = s('g');
+    const svg = s('svg', { viewBox: `0 0 ${n} ${n}`, tabindex: 0, role: 'img', 'aria-label': 'Field with collision boxes' }, layers.image.cloneNode(), layer);
+    const error = h('span', { class: 'error-text', role: 'alert' });
+    const unsaved = h('span', { class: 'unsaved', role: 'alert' });
+    const trash = h('button', { type: 'button', class: 'icon', title: 'Delete box', 'aria-label': 'Delete box', onclick: () => remove() }, icon('trash'));
+    const revert = h('button', { type: 'button', onclick: () => edit(() => { boxes = JSON.parse(defaults); sel = null; }), text: 'Revert to default' });
+    const cancel = h('button', { type: 'button', onclick: () => dialog.close(), text: 'Cancel' });
+
+    const draw = () => {
+      layer.replaceChildren(...boxes.map((b, i) => boxShape(b, { class: `box${i === sel ? ' sel' : ''}`, 'data-box': i })));
+      const b = boxes[sel];
+      if (b) {
+        for (const [cx, cy] of [[0, 0], [1, 0], [0, 1], [1, 1]]) {
+          layer.append(s('circle', { class: 'corner', 'data-corner': `${cx}${cy}`, cx: b.x + cx * b.width, cy: flipY(b.y + cy * b.height), r: 1.3, style: `cursor: ${cx === cy ? 'nesw' : 'nwse'}-resize` }));
+        }
+      }
+      trash.disabled = !b;
+      revert.disabled = JSON.stringify(boxes) === defaults;
+      if (same()) { unsaved.textContent = ''; cancel.textContent = 'Cancel'; }
+    };
+    const note = (before) => { if (JSON.stringify(boxes) !== before) { undo.push(before); redo.length = 0; } };
+    const edit = (fn) => { const before = JSON.stringify(boxes); fn(); note(before); draw(); };
+    const remove = () => { if (boxes[sel]) edit(() => { boxes.splice(sel, 1); sel = null; }); };
+    const step = (from, to) => { if (from.length) { to.push(JSON.stringify(boxes)); boxes = JSON.parse(from.pop()); sel = null; draw(); } };
+    const leave = () => {
+      if (same()) { dialog.close(); return; }
+      unsaved.textContent = 'You have unsaved changes.';
+      cancel.textContent = 'Discard';
+    };
+    const save = async () => {
+      try {
+        await saveSettings({ collisions: { ...S.config.settings.collisions, boxes: JSON.stringify(boxes) === defaults ? null : boxes } });
+        dialog.close();
+      } catch (e) { error.textContent = e.message; }
+    };
+
+    svg.addEventListener('pointerdown', (e) => {
+      if (e.button !== 0 || drag) return;
+      const q = clientToField(e, svg), before = JSON.stringify(boxes);
+      const corner = e.target.dataset.corner, on = e.target.dataset.box;
+      if (corner) {
+        const b = boxes[sel]; // the opposite corner stays put
+        drag = { before, x: corner[0] === '1' ? b.x : b.x + b.width, y: corner[1] === '1' ? b.y : b.y + b.height };
+      } else if (on) {
+        sel = Number(on);
+        drag = { before, move: true, x: boxes[sel].x - q.x, y: boxes[sel].y - q.y };
+      } else {
+        sel = null;
+        drag = { before, add: true, x: snap(q.x), y: snap(q.y) };
+      }
+      svg.setPointerCapture(e.pointerId);
+      draw();
+    });
+    svg.addEventListener('pointermove', (e) => {
+      if (!drag) return;
+      const q = clientToField(e, svg);
+      if (drag.move) {
+        const b = boxes[sel];
+        b.x = clamp(snap(q.x + drag.x), 0, n - b.width);
+        b.y = clamp(snap(q.y + drag.y), 0, n - b.height);
+      } else {
+        const x = snap(q.x), y = snap(q.y);
+        const box = { x: Math.min(x, drag.x), y: Math.min(y, drag.y), width: Math.abs(x - drag.x), height: Math.abs(y - drag.y) };
+        if (drag.add) { sel = boxes.push(box) - 1; drag.add = false; drag.added = true; } else boxes[sel] = box;
+      }
+      draw();
+    });
+    const end = () => {
+      if (!drag) return;
+      const { before, added } = drag, b = boxes[sel];
+      drag = null;
+      if (b && (b.width < 1 || b.height < 1)) { boxes = JSON.parse(before); if (added) sel = null; } // a slip of the mouse, not a box
+      note(before);
+      draw();
+    };
+    svg.addEventListener('pointerup', end);
+    svg.addEventListener('pointercancel', end);
+
+    dialog.oncancel = (e) => { e.preventDefault(); leave(); };
+    dialog.onpointerdown = (e) => { if (outside(dialog, e)) leave(); };
+    dialog.onkeydown = (e) => {
+      if (drag) return;
+      const mod = e.ctrlKey || e.metaKey, key = e.key.toLowerCase(), b = boxes[sel];
+      if (mod && (key === 'z' || key === 'y')) { e.preventDefault(); key === 'y' || e.shiftKey ? step(redo, undo) : step(undo, redo); return; }
+      if (!b || mod) return;
+      if (key === 'delete' || key === 'backspace') { e.preventDefault(); remove(); return; }
+      const [dx, dy] = { arrowleft: [-0.5, 0], arrowright: [0.5, 0], arrowup: [0, 0.5], arrowdown: [0, -0.5] }[key] || [];
+      if (dx === undefined) return;
+      e.preventDefault();
+      edit(() => { b.x = clamp(b.x + dx, 0, n - b.width); b.y = clamp(b.y + dy, 0, n - b.height); });
+    };
+
+    setChildren(dialog,
+      h('div', { class: 'settings-head' }, h('h2', { text: 'Collisions' }), trash),
+      h('p', { class: 'muted', text: 'Drag on the field to add a box.' }),
+      svg,
+      h('div', { class: 'actions' }, revert, error, unsaved, cancel, h('button', { type: 'button', class: 'primary', onclick: save, text: 'Save' })));
+    draw();
+    dialog.showModal();
+    svg.focus();
   }
 
   function poseAt(time) {
@@ -1754,19 +2057,15 @@ public static void autos(OpModeManager manager) {
     // In a wait between two paths the robot stays where the previous one ended.
     if (time < seg.t0 && i > 0) { seg = tl.segs[i - 1]; f = 1; }
     const pos = posAt(seg, f);
-    return { x: pos.x, y: pos.y, h: headingAt(seg, f), seg, f, speed: time < seg.t0 && i > 0 ? 0 : speedAt(seg, f) };
+    return { x: pos.x, y: pos.y, h: headingAt(seg, f) };
   }
 
   function renderRobot() {
     layers.robot.replaceChildren();
     const pose = poseAt(PL.time);
-    if (!pose) { $('#pstate').textContent = ''; return; }
-    layers.robot.append(s('g', { transform: `translate(${pose.x},${flipY(pose.y)}) rotate(${-deg(pose.h)})` }, robotShape('robot-box play')));
-    const states = PL.timeline.states.filter((x) => x.t <= PL.time + 1e-6);
-    const state = states.length ? states[states.length - 1].name : '';
-    const zone = pose.seg.zones.find((z) => pose.f >= z.from && pose.f < z.to);
-    const waiting = PL.timeline.waits.some((w) => PL.time >= w.t0 && PL.time < w.t0 + w.dur);
-    $('#pstate').textContent = [pose.seg.path.name, state, `${Math.round(pose.speed)} in/s`, zone && `cap ${Math.round(zone.speed * 100)}%`, waiting && 'waiting'].filter(Boolean).join(' · ');
+    if (!pose) return;
+    const hit = S.config.settings.collisions.on && obstacles().some((b) => overlaps(pose, b));
+    layers.robot.append(s('g', { transform: `translate(${pose.x},${flipY(pose.y)}) rotate(${-deg(pose.h)})` }, robotShape(`play${hit ? ' hitting' : ''}`)));
   }
 
   function renderPlayerChrome() {
@@ -1808,7 +2107,7 @@ public static void autos(OpModeManager manager) {
       renderPlayerChrome();
     });
     $('#rate').addEventListener('change', (e) => { PL.rate = parseFloat(e.target.value); });
-    $('#seq').addEventListener('change', (e) => { PL.seq = e.target.value; PL.time = 0; PL.playing = false; rebuildPlayer(); });
+    $('#seq').addEventListener('change', (e) => { PL.seq = e.target.value; PL.time = 0; PL.playing = false; renderAll(); });
   }
 
   // ---- keyboard -----------------------------------------------------------
@@ -1816,6 +2115,7 @@ public static void autos(OpModeManager manager) {
   function bindKeys() {
     document.addEventListener('keydown', (e) => {
       if (document.querySelector('dialog[open]')) return;
+      if (!S.file) { if (e.key === 'Escape' && (S.newFile || S.rename)) { S.rename = null; cancelName(); } return; }
       const typing = /^(INPUT|SELECT|TEXTAREA)$/.test(e.target.tagName);
       if (e.key === 'Escape') {
         if (S.mode === 'add') setMode('select');
@@ -1838,11 +2138,8 @@ public static void autos(OpModeManager manager) {
       } else if (sel.type === 'point' && e.key.startsWith('Arrow')) {
         e.preventDefault();
         const step = e.shiftKey ? 1 : 0.1;
-        // Arrows follow the screen, also while the other alliance is shown.
-        const sx = ['rotate', 'mirrorX'].includes(flip()) ? -step : step;
-        const sy = ['rotate', 'mirrorY'].includes(flip()) ? -step : step;
-        const dx = { ArrowLeft: -sx, ArrowRight: sx }[e.key] || 0;
-        const dy = { ArrowDown: -sy, ArrowUp: sy }[e.key] || 0;
+        const dx = { ArrowLeft: -step, ArrowRight: step }[e.key] || 0;
+        const dy = { ArrowDown: -step, ArrowUp: step }[e.key] || 0;
         const p = point(sel.name);
         pushUndo();
         p.x = round1(p.x + dx);
@@ -1895,41 +2192,20 @@ public static void autos(OpModeManager manager) {
     bindKeys();
     bindPlayer();
 
-    const panel = $('#panel');
-    const showPanel = (visible) => {
-      document.querySelector('main').classList.toggle('no-inspector', !visible);
-      panel.setAttribute('aria-pressed', String(visible));
-      panel.textContent = visible ? 'Hide details' : 'Show details';
-    };
-    showPanel(store.get('pathviz.panel', true));
-    panel.addEventListener('click', () => {
-      const visible = document.querySelector('main').classList.contains('no-inspector');
-      store.set('pathviz.panel', visible);
-      showPanel(visible);
-    });
+    document.addEventListener('pointerdown', () => {
+      released = new Promise((r) => { for (const k of ['pointerup', 'pointercancel']) window.addEventListener(k, () => setTimeout(r, 0), { once: true }); });
+    }, true);
+    document.addEventListener('pointerdown', (e) => { if (S.addMenu && !e.target.closest('.add')) toggleAddMenu(false); });
 
-    const bar = $('#bar');
-    const showBar = (visible) => {
-      S.showBar = visible;
-      bar.setAttribute('aria-pressed', String(visible));
-      if (S.config) renderAll();
-    };
-    bar.setAttribute('aria-pressed', String(S.showBar));
-    bar.addEventListener('click', () => { store.set('pathviz.bar', !S.showBar); showBar(!S.showBar); });
-
-    for (const [id, key] of [['#robotW', 'width'], ['#robotL', 'length']]) {
-      $(id).addEventListener('change', () => {
-        const { robot } = S.config.settings;
-        saveSettings({ robot: { ...robot, [key]: parseFloat($(id).value) } }).catch((e) => { $(id).value = robot[key]; fail(e); });
-      });
-    }
-    for (const side of ['red', 'blue']) $(`#view-${side}`).addEventListener('click', () => { S.view = side; applyView(); });
+    $('#back').append(icon('back'));
+    $('#back').addEventListener('click', () => closeFile().catch(fail));
     $('#project').addEventListener('click', () => showWelcome().catch(fail));
     $('#open-settings').addEventListener('click', openSettings);
+    $('#settings').addEventListener('cancel', (e) => { e.preventDefault(); leaveSettings(); });
+    $('#settings').addEventListener('pointerdown', (e) => { if (outside(e.currentTarget, e)) leaveSettings(); });
+    $('#confirm').addEventListener('pointerdown', (e) => { if (outside(e.currentTarget, e)) e.currentTarget.close(); });
     // Escape must not close the welcome screen while there is nothing behind it.
     $('#welcome').addEventListener('cancel', (e) => { if (!S.config) e.preventDefault(); });
-    $('#undo').addEventListener('click', undo);
-    $('#redo').addEventListener('click', redo);
     window.addEventListener('beforeunload', () => { if (S.saving) save(); });
 
     connectEvents();

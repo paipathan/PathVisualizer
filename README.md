@@ -29,10 +29,10 @@ To build it from this repo instead, install [Node.js](https://nodejs.org) (LTS).
 ## Set up a robot project
 
 1. Open the app and choose the project folder (the one with `TeamCode` in it).
-2. **Settings → Install library**. This copies `pathviz.jar` into `TeamCode/libs` and adds it to
+2. **Settings → Install dependencies**. This copies `pathviz.jar` into `TeamCode/libs` and adds it to
    `TeamCode/build.gradle`, along with Pedro Pathing 3, Ivy, NextFTC and Sloth if the project doesn't have them.
    Then click **Sync Now** in Android Studio.
-3. In **Settings**, check the alliance options and enter your teleop names.
+3. In **Settings**, pick the alliance you draw for and enter your teleop names.
 4. Implement `AutoRobot` on your robot class:
 
 ```java
@@ -81,32 +81,33 @@ whole team has them.
 | `buildAuto("Name")` | The whole auto as a command |
 | `startPose("Name")` | Where the robot starts, for the current alliance |
 | `autoNames()` | Every auto in the robot app |
-| `path("Name", "path1")`, `followPath("Name", "path1")` | One path, to use in your own code |
+| `path("Name", "Path 1")`, `followPath("Name", "Path 1")` | One path, to use in your own code |
 
 ### Named commands
 
 `NamedCommands.register("Name", () -> command)` makes a command available as a building block. The app
 finds these calls in your code and lists the names. It only sees names written as plain strings; add any
-others under **Settings → Extra commands**.
+others to `commands` in `pathviz/settings.json`.
 
 - A command used as a **step** has to finish by itself, or the auto waits on it forever.
-- A command on a **marker** starts while the robot drives. It runs without its requirements, so it
+- A command on an **event marker** starts while the robot drives. It runs without its requirements, so it
   doesn't cancel the auto, and a later step doesn't cancel it either.
 - An auto that uses a command you haven't registered stops during init with an error listing the names.
 
 ### Alliances
 
-Draw each auto once, for one alliance. The library works out the other one from **Settings**:
+Draw each auto once, for one alliance. The library works out the other one from the season's field
+(`symmetry` in `pathviz/settings.json`):
 
-| The other alliance is | Red (x, y, heading) becomes |
+| `symmetry` | Red (x, y, heading) becomes |
 |---|---|
-| Turned half way round | (144 − x, 144 − y, heading + 180°) |
-| Mirrored left to right | (144 − x, y, 180° − heading) |
-| Mirrored bottom to top | (x, 144 − y, −heading) |
-| The same | unchanged |
+| `rotate` (BioBuzz) | (144 − x, 144 − y, heading + 180°) |
+| `mirrorX` | (144 − x, y, 180° − heading) |
+| `mirrorY` | (x, 144 − y, −heading) |
+| `none` | unchanged |
 
-**Red** and **Blue** above the field show either side, and you can edit in both. Numbers are always in
-the drawn alliance's coordinates. The alliance is read when you call `buildAuto` or `startPose`, so call
+**Settings → Autos are drawn for** switches sides. It redraws every auto for the other alliance, so they
+still do the same on the robot. The alliance is read when you call `buildAuto` or `startPose`, so call
 them again if it changes during init.
 
 ### Good to know
@@ -116,6 +117,8 @@ them again if it changes during init.
 - Every auto in the project shows up, finished or not.
 - Drawn autos run through a class that is internal to NextFTC. The library is tested with 0.2.1, 0.3.0 and
   0.4.0. If a later version breaks it, the Driver Station shows a warning at startup.
+- **Settings → Edit collisions** is where you draw boxes around what the robot shouldn't run into. Paths that
+  would hit one, or a wall, are marked in red. It uses the robot size from Settings and only warns; it doesn't change the auto.
 - Playback is an estimate from your Pedro constants; the real robot will differ a little.
 - The field picture is the BioBuzz season field.
 

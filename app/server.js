@@ -9,6 +9,7 @@ const os = require('os');
 const path = require('path');
 const crypto = require('crypto');
 const F = require('./lib/format');
+const { pickFolder } = require('./lib/pick-folder');
 const P = require('./lib/project');
 
 const PUBLIC = path.join(__dirname, 'public');
@@ -70,6 +71,7 @@ function createApp({ stateDir = path.join(os.homedir(), '.pathviz') } = {}) {
       project: { name: project.name, root: project.root },
       dir: path.relative(project.root, dir()).split(path.sep).join('/'),
       settings: s,
+      defaultCollisions: F.DEFAULT_COLLISIONS,
       problem,
       motion: { ...DEFAULT_MOTION, ...code.robot, ...s.motion },
       codeMotion: { ...DEFAULT_MOTION, ...code.robot },
@@ -184,11 +186,19 @@ function createApp({ stateDir = path.join(os.homedir(), '.pathviz') } = {}) {
         return undefined;
       case 'GET project': return ok({ open: !!project, recent: recent() });
       case 'POST project': return ok(open((await readBody(req)).folder));
+      case 'POST folder': return ok({ folder: await pickFolder() });
       case 'GET config': dir(); return ok(config());
       case 'PUT settings': {
-        settings(); // throws if the file on disk is one we don't understand, so it is not overwritten
+        const before = settings(); // throws if the file on disk is one we don't understand, so it is not overwritten
         const s = F.readSettings({ ...(await readBody(req)), version: F.VERSION });
+        // Drawing for the other alliance redraws every auto, so each still does the same on the robot.
+        const redrawn = before.drawnAlliance === s.drawnAlliance || s.symmetry === 'none' ? [] : names().map(readAuto);
+        const locked = redrawn.find((a) => a.locked);
+        if (locked) throw new HttpError(409, `The alliance can't change while ${locked.name} can't be read.`);
+        const texts = redrawn.map((a) => [a.name, F.stringifyAuto(F.mirrorAuto({ ...a, version: F.VERSION }, s))]);
         write(settingsFile(), `${JSON.stringify(s, null, 2)}\n`);
+        for (const [name, text] of texts) { known.set(name, hash(text)); write(autoFile(name), text); }
+        if (texts.length) broadcast({ type: 'autos', names: texts.map(([name]) => name) });
         codeKey = JSON.stringify(config());
         return ok(config());
       }
@@ -196,7 +206,7 @@ function createApp({ stateDir = path.join(os.homedir(), '.pathviz') } = {}) {
         dir();
         P.installLibrary(project, JAR);
         return ok(config());
-      case 'GET autos': return ok(names().map((name) => { const a = readAuto(name); return { name, locked: a.locked }; }));
+      case 'GET autos': return ok(names().map(readAuto));
       case 'POST autos': {
         const body = await readBody(req);
         const name = String(body.name || '').trim();
@@ -226,6 +236,18 @@ function createApp({ stateDir = path.join(os.homedir(), '.pathviz') } = {}) {
         const text = F.stringifyAuto(F.readAuto({ ...body, version: F.VERSION }));
         if (hash(text) !== known.get(rawName)) { known.set(rawName, hash(text)); write(file, text); }
         return ok({ ok: true });
+      }
+      case 'POST autos/:name': { // rename
+        const from = autoFile(rawName);
+        const name = String((await readBody(req)).name || '').trim();
+        const to = autoFile(name);
+        if (!fs.existsSync(from)) throw new HttpError(404, `There is no auto named ${rawName}`);
+        if (names().some((n) => n !== rawName && n.toLowerCase() === name.toLowerCase())) throw new HttpError(409, `There is already an auto named ${name}.`);
+        const seen = known.get(rawName);
+        known.delete(rawName);
+        known.set(name, seen);
+        fs.renameSync(from, to);
+        return ok({ name });
       }
       case 'DELETE autos/:name': {
         const file = autoFile(rawName);
