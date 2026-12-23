@@ -1,0 +1,150 @@
+'use strict';
+
+const test = require('node:test');
+const assert = require('node:assert');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const http = require('http');
+const { createApp } = require('../server');
+const P = require('../lib/project');
+const F = require('../lib/format');
+
+function robotProject(t, gradle = "apply from: '../build.common.gradle'\n\ndependencies {\n    implementation project(':FtcRobotController')\n}\n") {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'pathviz-'));
+  const put = (f, text) => { const full = path.join(root, f); fs.mkdirSync(path.dirname(full), { recursive: true }); fs.writeFileSync(full, text); return full; };
+  put('settings.gradle', "include ':TeamCode'");
+  put('TeamCode/build.gradle', gradle);
+  put('TeamCode/src/main/java/a/Auto.java', `package a; import pathviz.NamedCommands;
+    class Auto { String url = "http://x"; void i() {
+      NamedCommands.register("Shoot", () -> x); // NamedCommands.register("Commented", null)
+      NamedCommands
+          .register( "Say \\"hi\\"", () -> y); other.register("Other", 1); } }`);
+  put('TeamCode/src/main/java/a/Constants.java', 'c.maxAchievableForwardVelocity.set(76.2); c.linearBrakeCoefficients.set(Matrix.diag(0.05, 0.06));');
+  t.after(() => fs.rmSync(root, { recursive: true, force: true, maxRetries: 5 }));
+  return { root, put, file: (f) => path.join(root, f) };
+}
+
+async function running(t, proj) {
+  const app = createApp({ stateDir: path.join(proj.root, 'state') });
+  const port = await app.listen(0);
+  t.after(() => app.close());
+  const call = async (method, url, body, headers = { 'x-pathviz': '1' }) => {
+    const res = await fetch(`http://127.0.0.1:${port}/api${url}`, { method, headers, body: body && JSON.stringify(body) });
+    return { status: res.status, body: await res.json().catch(() => null) };
+  };
+  return { app, port, call };
+}
+
+const DATA = 'TeamCode/src/main/resources/pathviz';
+
+test('finds the project from the root, the module or a folder inside', (t) => {
+  const p = robotProject(t);
+  for (const f of ['.', 'TeamCode', 'TeamCode/src/main/java/a']) {
+    const found = P.findProject(p.file(f));
+    assert.equal(found.root, p.root);
+    assert.equal(found.module, p.file('TeamCode'));
+  }
+  assert.equal(P.findProject(os.tmpdir()), null);
+});
+
+test('reads command names and robot numbers from code, not comments', (t) => {
+  const s = P.scan(P.findProject(robotProject(t).root));
+  assert.deepEqual(s.commands, ['Say "hi"', 'Shoot']);
+  assert.deepEqual(s.robot, { maxVelocity: 76.2, brakeLinear: 0.05 });
+});
+
+test('installs the library once, whatever the build file looks like', (t) => {
+  const jar = path.join(__dirname, '../vendor/pathviz.jar');
+  for (const gradle of [undefined, "apply from: '../build.common.gradle'\n", "buildscript {\n    dependencies {\n    }\n}\napply from: '../build.common.gradle'\r\n"]) {
+    const p = robotProject(t, gradle);
+    const project = P.findProject(p.root);
+    assert.deepEqual(P.libraryStatus(project, jar), { installed: false, current: false });
+    P.installLibrary(project, jar);
+    P.installLibrary(project, jar);
+    assert.deepEqual(P.libraryStatus(project, jar), { installed: true, current: true });
+    const text = fs.readFileSync(p.file('TeamCode/build.gradle'), 'utf8');
+    assert.equal(text.split('libs/pathviz.jar').length, 2);
+    assert.match(text, /^dependencies \{\r?\n {4}implementation files\('libs\/pathviz\.jar'\)/m);
+  }
+});
+
+test('creates, edits, copies and deletes autos', async (t) => {
+  const p = robotProject(t);
+  const { call } = await running(t, p);
+  assert.equal((await call('GET', '/autos')).status, 409);
+  assert.equal((await call('POST', '/project', { folder: os.tmpdir() })).status, 400);
+  assert.equal((await call('POST', '/project', { folder: p.root })).status, 200);
+  assert.equal((await call('POST', '/autos', { name: 'Two Tip' })).status, 200);
+  assert.ok(fs.existsSync(p.file(`${DATA}/settings.json`)));
+  assert.equal((await call('POST', '/autos', { name: 'two tip' })).status, 409);
+  for (const name of ['', '../x', 'a/b', 'CON', 'x.']) assert.equal((await call('POST', '/autos', { name })).status, 400, name);
+
+  const auto = {
+    points: [{ name: 'start', x: 10, y: 10, heading: 0 }, { name: 'a', x: 50.123, y: 10, heading: 90 }],
+    paths: [{ name: 'go', points: ['start', 'a'], heading: { mode: 'linear', from: 'start', to: 'a' }, headingTargets: [{ at: 0.5, degrees: 45 }] }],
+    steps: [{ type: 'command', name: 'Shoot' }, { type: 'path', name: 'go', events: [{ type: 'marker', at: 0.2, command: 'Shoot' }, { type: 'zone', from: 0.1, to: 0.5, speed: 0.5 }] }, { type: 'wait', seconds: 1 }],
+  };
+  assert.equal((await call('PUT', '/autos/Two%20Tip', { ...auto, root: p.root })).status, 200);
+  assert.equal((await call('PUT', '/autos/Two%20Tip', { ...auto, root: 'elsewhere' })).status, 409);
+  const saved = (await call('GET', '/autos/Two%20Tip')).body;
+  assert.equal(saved.points[1].x, 50.12);
+  assert.deepEqual(saved.steps, auto.steps);
+  assert.deepEqual(saved.paths, auto.paths);
+  for (const bad of [{ ...auto, paths: [{ ...auto.paths[0], points: ['start', 'gone'] }] }, { ...auto, steps: [{ type: 'path', name: 'gone' }] },
+    { ...auto, points: [{ name: 'start', x: null, y: 0, heading: 0 }] }]) assert.equal((await call('PUT', '/autos/Two%20Tip', bad)).status, 400);
+  assert.deepEqual((await call('GET', '/autos/Two%20Tip')).body, saved);
+
+  assert.equal((await call('POST', '/autos', { name: 'Copy', copyOf: 'Two Tip' })).status, 200);
+  assert.deepEqual((await call('GET', '/autos/Copy')).body.steps, auto.steps);
+  assert.equal((await call('DELETE', '/autos/Copy')).status, 200);
+  assert.deepEqual((await call('GET', '/autos')).body.map((x) => x.name), ['Two Tip']);
+});
+
+test('never overwrites files it cannot read', async (t) => {
+  const p = robotProject(t);
+  const { call } = await running(t, p);
+  const auto = p.put(`${DATA}/autos/New.json`, '{"version": 2}');
+  const settings = p.put(`${DATA}/settings.json`, '{"version": 9}');
+  await call('POST', '/project', { folder: p.root });
+  assert.equal((await call('GET', '/autos/New')).body.locked, true);
+  assert.equal((await call('PUT', '/autos/New', { points: [], paths: [], steps: [] })).status, 409);
+  assert.match((await call('GET', '/config')).body.problem, /version 9/);
+  assert.notEqual((await call('PUT', '/settings', F.DEFAULT_SETTINGS)).status, 200);
+  assert.equal(fs.readFileSync(auto, 'utf8'), '{"version": 2}');
+  assert.equal(fs.readFileSync(settings, 'utf8'), '{"version": 9}');
+});
+
+test('refuses writes from other web pages', async (t) => {
+  const p = robotProject(t);
+  const { call, port } = await running(t, p);
+  assert.equal((await call('POST', '/project', { folder: p.root }, {})).status, 403);
+  const status = await new Promise((resolve) => http.get({ port, host: '127.0.0.1', path: '/api/project', headers: { host: 'evil.example' } }, (r) => { r.resume(); resolve(r.statusCode); }));
+  assert.equal(status, 403);
+});
+
+test('notices edits made elsewhere', async (t) => {
+  const p = robotProject(t);
+  const { call, port } = await running(t, p);
+  await call('POST', '/project', { folder: p.root });
+  await call('POST', '/autos', { name: 'A' });
+  const events = [];
+  const req = http.get(`http://127.0.0.1:${port}/api/events`, (r) => r.on('data', (d) => events.push(String(d))));
+  t.after(() => req.destroy());
+  await new Promise((r) => { setTimeout(r, 700); });
+  events.length = 0;
+  p.put(`${DATA}/autos/B.json`, F.stringifyAuto(F.newAuto(F.DEFAULT_SETTINGS)));
+  p.put('TeamCode/src/main/java/a/More.java', 'import pathviz.*; class M { { NamedCommands.register("Climb", () -> z); } }');
+  for (let i = 0; i < 40 && !(/"autos"/.test(events.join('')) && /"config"/.test(events.join(''))); i++) await new Promise((r) => { setTimeout(r, 100); });
+  assert.match(events.join(''), /"type":"autos","names":\["B"\]/);
+  assert.match(events.join(''), /"type":"config"/);
+  assert.ok((await call('GET', '/config')).body.commands.includes('Climb'));
+});
+
+test('teleop names are optional, kept, and checked', () => {
+  const old = { ...F.DEFAULT_SETTINGS };
+  delete old.teleops;
+  assert.deepEqual(F.readSettings(old).teleops, { red: '', blue: '' });
+  assert.deepEqual(F.readSettings({ ...old, teleops: { red: '🥩 Red' } }).teleops, { red: '🥩 Red', blue: '' });
+  assert.throws(() => F.readSettings({ ...old, teleops: { red: ' x' } }), /Teleop/);
+});

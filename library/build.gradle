@@ -1,0 +1,66 @@
+plugins { id 'java-library' }
+
+repositories {
+    mavenCentral()
+    maven { url = 'https://repo.dairy.foundation/releases/' }
+}
+
+configurations {
+    kotlin
+}
+
+// Android libraries: the compiler only needs the classes.jar inside each one.
+def unpack = { String name, String library ->
+    def only = configurations.create(name) { transitive = false }
+    dependencies.add(name, library + '@aar')
+    def task = tasks.register(name + 'Classes', Copy) {
+        from { zipTree(only.singleFile) }
+        include 'classes.jar'
+        into layout.buildDirectory.dir('unpacked/' + name)
+    }
+    files(layout.buildDirectory.file('unpacked/' + name + '/classes.jar')) { builtBy task }
+}
+def ftcSdk = unpack('ftcSdk', 'org.firstinspires.ftc:RobotCore:12.0.0')
+def sloth = unpack('sloth', 'dev.frozenmilk.sinister:Sloth:0.3.2')
+// Compiled against the oldest, tested with all of them.
+def nextftc = ['0.2.1', '0.3.0', '0.4.0'].collectEntries { [it, unpack('nextftc' + it.replace('.', ''), 'dev.nextftc.v2:robot:' + it)] }
+
+dependencies {
+    // All of these come from the team's own robot project, so they are not bundled.
+    compileOnly 'com.pedropathing:core:3.0.1'
+    compileOnly 'com.pedropathing.ivy:core:1.1.1'
+    compileOnly ftcSdk
+    compileOnly nextftc['0.2.1']
+    compileOnly sloth // NextFTC is built on it
+    compileOnly('dev.frozenmilk.dairy:Util:1.2.2') { transitive = false }
+    kotlin 'org.jetbrains.kotlin:kotlin-stdlib:2.1.0'
+    compileOnly 'org.jetbrains.kotlin:kotlin-stdlib:2.1.0'
+
+    testImplementation 'com.pedropathing:core:3.0.1'
+    testImplementation 'com.pedropathing.ivy:core:1.1.1'
+    testImplementation ftcSdk
+    testImplementation 'junit:junit:4.13.2'
+}
+
+tasks.withType(JavaCompile).configureEach {
+    options.release = 8 // what the FTC SDK compiles to
+    options.encoding = 'UTF-8'
+    options.compilerArgs << '-Xlint:-options'
+}
+
+// ScanSafetyTest loads the library with and without these.
+tasks.named('test') {
+    inputs.files(configurations.kotlin, nextftc.values())
+    doFirst {
+        systemProperty 'pathviz.classes', sourceSets.main.java.classesDirectory.get().asFile.path
+        systemProperty 'kotlin', configurations.kotlin.asPath
+        nextftc.each { version, jar -> systemProperty 'nextftc' + version.replace('.', ''), jar.asPath }
+    }
+}
+
+// Puts the jar where the app picks it up to install into robot projects.
+tasks.register('vendor', Copy) {
+    dependsOn 'test'
+    from tasks.named('jar')
+    into '../app/vendor'
+}

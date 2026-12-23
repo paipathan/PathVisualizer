@@ -1,0 +1,68 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Path Visualizer</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header class="top">
+    <div class="brand"><strong>Path Visualizer</strong><button id="project" type="button" class="link"></button></div>
+    <div class="tools">
+      <div class="alliance" role="group" aria-label="Alliance shown on the field">
+        <button id="view-red" type="button" aria-pressed="false">Red</button>
+        <button id="view-blue" type="button" aria-pressed="false">Blue</button>
+      </div>
+      <label class="robot">Robot
+        <input id="robotW" type="number" min="1" step="0.5" aria-label="Robot width in inches">
+        &times;
+        <input id="robotL" type="number" min="1" step="0.5" aria-label="Robot length in inches">
+        in
+      </label>
+      <button id="bar" type="button" aria-pressed="true" title="Show what sticks out of the back of the robot">Rear extension</button>
+      <button id="panel" type="button" aria-pressed="true">Hide details</button>
+      <button id="open-settings" type="button">Settings</button>
+      <button id="undo" type="button">Undo</button>
+      <button id="redo" type="button">Redo</button>
+      <span id="status" class="status" role="status"></span>
+    </div>
+  </header>
+  <main>
+    <aside id="details" aria-label="Path details">
+      <div id="inspector" aria-label="Inspector"></div>
+    </aside>
+    <section id="stage">
+      <div id="fieldwrap">
+        <div id="banner" hidden></div>
+        <svg id="field" xmlns="http://www.w3.org/2000/svg"></svg>
+        <div id="view-note" class="muted" role="status"></div>
+        <div id="readout" class="muted"></div>
+        <div id="hint" class="muted"></div>
+      </div>
+      <div id="player">
+        <button id="play" type="button" disabled>Play</button>
+        <input id="scrub" type="range" min="0" max="1000" value="0" step="1" aria-label="Playback position" disabled>
+        <span id="time" class="muted"></span>
+        <span id="pstate" class="muted"></span>
+        <select id="rate" aria-label="Playback speed">
+          <option value="0.5">0.5x</option>
+          <option value="1" selected>1x</option>
+          <option value="2">2x</option>
+        </select>
+        <select id="seq" aria-label="What to play">
+          <option value="steps" selected>Routine</option>
+          <option value="all">All paths in order</option>
+        </select>
+      </div>
+    </section>
+    <aside id="side" aria-label="Routine">
+      <div id="sidebar" aria-label="Routine"></div>
+    </aside>
+  </main>
+  <dialog id="welcome" aria-label="Open a robot project"></dialog>
+  <dialog id="settings" aria-label="Project settings"></dialog>
+  <script src="app.js"></script>
+</body>
+</html>

@@ -1,0 +1,129 @@
+# Path Visualizer
+
+Draw FTC autos on the field, then run them on the robot with [Pedro Pathing](https://pedropathing.com)
+and Ivy commands. It has two halves:
+
+- **The app** (`app/`): open any FTC project, draw paths, and put together a routine from paths, waits
+  and your own named commands. It saves JSON files inside the project.
+- **The library** (`library/`): a small Java library that turns those files into Ivy commands.
+
+## Install the app
+
+Run the installer (`PathVisualizer-Setup-….exe`) if someone gave you one. Windows may warn about an
+unknown publisher, because the installer isn't signed.
+
+To build it from this repo instead, install [Node.js](https://nodejs.org) (LTS) and double-click
+`setup.bat`.
+
+## Set up a robot project
+
+Your project needs Pedro Pathing 3 and Ivy.
+
+1. Open the app and choose the project folder (the one with `TeamCode` in it).
+2. **Settings → Install library**. This copies `pathviz.jar` into `TeamCode/libs` and adds one line to
+   `TeamCode/build.gradle`. Sync Gradle in Android Studio.
+3. In **Settings**, check the alliance options and enter your teleop names.
+4. Implement `AutoRobot` on your robot class:
+
+```java
+public class Robot implements NextRobot, AutoRobot {
+    @Override
+    public void initAuto(String auto, boolean red, OpMode opMode) {
+        // ... set up your hardware and follower ...
+
+        AutoBuilder.configure(() -> follower).redAlliance(() -> red);
+        NamedCommands.register("Intake", () -> intake.run());
+        NamedCommands.register("Shoot", () -> shooter.shoot());
+
+        follower.setPose(AutoBuilder.startPose(auto));
+    }
+}
+```
+
+That's all with NextFTC. Every auto you draw is on the Driver Station as 🔴 and 🔵, in the "Path
+Visualizer" group, the next time you install the robot app. There are no opmode files to write.
+
+**Without NextFTC**, leave out `NextRobot` and add this inside the class. The library makes a new robot for
+each run, calls `initAuto`, then `loop()` while the auto runs. `loop()` updates the follower; override it
+if other things need updating too.
+
+```java
+@OpModeRegistrar
+public static void autos(OpModeManager manager) {
+    AutoOpModes.with(Robot::new).register(manager);
+}
+```
+
+To run something between init and start, override `initLoop()`. To write an opmode yourself, call
+`AutoBuilder.buildAuto("Name").schedule()` when it starts.
+
+Commit `TeamCode/libs/pathviz.jar`, `build.gradle` and `TeamCode/src/main/resources/pathviz`, so the
+whole team has them.
+
+### AutoBuilder
+
+| | |
+|---|---|
+| `configure(() -> follower)` | Call in every opmode's init |
+| `.redAlliance(() -> ...)` | Whether the robot is on red. Required, unless both alliances use the same coordinates |
+| `.followWith(path -> command)` | Use your own command to drive a path, for example one with stall detection |
+| `.resetPoseWith(pose -> ...)` | Make every auto begin by setting the robot's pose to the start pose |
+| `buildAuto("Name")` | The whole auto as a command |
+| `startPose("Name")` | Where the robot starts, for the current alliance |
+| `autoNames()` | Every auto in the robot app |
+| `path("Name", "path1")`, `followPath("Name", "path1")` | One path, to use in your own code |
+
+### Named commands
+
+`NamedCommands.register("Name", () -> command)` makes a command available as a building block. The app
+finds these calls in your code and lists the names. It only sees names written as plain strings; add any
+others under **Settings → Extra commands**.
+
+- A command used as a **step** has to finish by itself, or the auto waits on it forever.
+- A command on a **marker** starts while the robot drives. It runs without its requirements, so it
+  doesn't cancel the auto, and a later step doesn't cancel it either.
+- An auto that uses a command you haven't registered stops during init with an error listing the names.
+
+### Alliances
+
+Draw each auto once, for one alliance. The library works out the other one from **Settings**:
+
+| The other alliance is | Red (x, y, heading) becomes |
+|---|---|
+| Turned half way round | (144 − x, 144 − y, heading + 180°) |
+| Mirrored left to right | (144 − x, y, 180° − heading) |
+| Mirrored bottom to top | (x, 144 − y, −heading) |
+| The same | unchanged |
+
+**Red** and **Blue** above the field show either side, and you can edit in both. Numbers are always in
+the drawn alliance's coordinates. The alliance is read when you call `buildAuto` or `startPose`, so call
+them again if it changes during init.
+
+### Good to know
+
+- Autos are part of the robot app, so install the app on the robot again after changing one. A Sloth quick
+  load isn't enough: it only replaces code.
+- Every auto in the project shows up, finished or not.
+- Drawn autos run through a class that is internal to NextFTC. The library is tested with 0.2.1, 0.3.0 and
+  0.4.0. If a later version breaks it, the Driver Station shows a warning at startup.
+- Playback is an estimate from your Pedro constants; the real robot will differ a little.
+- The field picture is the BioBuzz season field.
+
+## Develop
+
+```
+cd app
+npm install
+npm start               # the desktop app
+npm run web             # or in a browser, at http://localhost:4141
+npm test
+npm run dist            # the installer, in app/dist
+```
+
+After changing the library, run `gradlew vendor` in `library/` (needs a JDK). It runs the tests and puts
+the new jar in `app/vendor`, which is the one the app installs.
+
+The file format is defined in `app/lib/format.js` and read by `Settings.java` and `AutoFile.java`. Change
+them together, and raise the version if older copies can't read the result.
+
+`tools/biobuzz-import` converts the autos of the older editor that lived in the BioBuzz repo.
