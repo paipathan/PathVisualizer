@@ -1853,6 +1853,41 @@ public static void autos(OpModeManager manager) {
     });
   }
 
+  // ---- app update ---------------------------------------------------------
+
+  // A card in the corner each time the app opens; "Later" leaves a button in the top bar.
+  async function watchUpdates() {
+    const native = window.pathvizDesktop;
+    if (!native || !native.onUpdate) return;
+    const card = $('#update'), reopen = $('#update-open');
+    let later = false, state = null;
+    const render = () => {
+      card.hidden = !state || later;
+      reopen.hidden = !state || !later;
+      if (!state) return;
+      const { version, status, manual, percent } = state;
+      const text = {
+        available: manual ? 'Your browser will download it.' : 'The app will close and reopen when it is done.',
+        downloading: `Downloading… ${percent || 0}%`,
+        installing: 'Installing. The app will reopen by itself.',
+        opened: 'Your browser is downloading it. When it is done, quit Path Visualizer, open the file and drag the app into Applications.',
+        failed: "The update didn't work. Check your internet connection and try again.",
+      }[status];
+      const busy = status === 'downloading' || status === 'installing';
+      const go = { available: 'Update', failed: 'Try again', opened: 'Download again' }[status];
+      setChildren(card,
+        h('strong', { text: `Path Visualizer ${version} is available` }),
+        h('p', { class: 'muted', role: 'status', text }),
+        !busy && h('div', { class: 'actions' },
+          h('button', { type: 'button', onclick: () => { later = true; render(); }, text: status === 'opened' ? 'Close' : 'Later' }),
+          h('button', { type: 'button', class: 'primary', onclick: () => native.installUpdate(), text: go })));
+    };
+    reopen.addEventListener('click', () => { later = false; render(); });
+    native.onUpdate((s) => { state = s; render(); });
+    const now = await native.updateState();
+    if (now) { state = now; render(); }
+  }
+
   // ---- startup ------------------------------------------------------------
 
   async function init() {
@@ -1898,6 +1933,7 @@ public static void autos(OpModeManager manager) {
     window.addEventListener('beforeunload', () => { if (S.saving) save(); });
 
     connectEvents();
+    watchUpdates().catch(() => {});
     const { open } = await api('/project');
     if (!open) { await showWelcome(); return; }
     applyConfig(await api('/config'));

@@ -19,6 +19,10 @@ Applications. The app isn't notarized by Apple, so the first time you open it ma
 then go to **System Settings → Privacy & Security**, scroll down and click **Open Anyway**. You only do this
 once per version.
 
+**Updates:** when a new version is out, the app shows a notice in the corner. On Windows, **Update** installs
+it and reopens the app. On a Mac it downloads the new `.dmg`, to install like the first time. **Later** hides
+the notice until you open the app again. Versions before 0.1.3 don't have this, so update those by hand.
+
 To build it from this repo instead, install [Node.js](https://nodejs.org) (LTS). On Windows, double-click
 `setup.bat`. On a Mac, run `cd app && npm ci && npm run dist` and open the `.dmg` in `app/dist`.
 
@@ -127,8 +131,8 @@ npm run dist            # the installer for the computer you're on, in app/dist
 ```
 
 GitHub builds and checks both installers on every push. To release, raise the version in
-`app/package.json` and push a matching tag (`v0.1.2`). That makes a draft release with both installers;
-add notes and publish it.
+`app/package.json` and push a matching tag (`v0.1.2`). That makes a draft release with both installers
+and `latest.yml`, which is how the app finds updates, so leave it in. Add notes and publish it.
 
 After changing the library, run `gradlew vendor` (`./gradlew vendor` on a Mac) in `library/` (needs a JDK). It runs the tests and puts
 the new jar in `app/vendor`, which is the one the app installs.

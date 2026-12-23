@@ -28,9 +28,38 @@ jobs:
           exe=$(find "$LOCALAPPDATA/Programs" -name 'Path Visualizer.exe' | head -1)
           npm run test:packaged -- "$exe" dist/windows.png
       - uses: actions/upload-artifact@v7
-        with: { name: windows, path: 'app/dist/PathVisualizer-Setup-*.exe', if-no-files-found: error }
+        with:
+          name: windows
+          path: |
+            app/dist/PathVisualizer-Setup-*.exe
+            app/dist/latest.yml
+          if-no-files-found: error
       - uses: actions/upload-artifact@v7
         with: { name: screenshot-windows, path: app/dist/windows.png }
+
+  # Installs the app, then lets it update itself to a made-up newer version.
+  update-check:
+    needs: windows
+    runs-on: windows-latest
+    timeout-minutes: 20
+    defaults: { run: { working-directory: app, shell: bash } }
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with: { node-version: 24, cache: npm, cache-dependency-path: app/package-lock.json }
+      - uses: actions/download-artifact@v8
+        with: { name: windows, path: app/current }
+      - run: npm ci
+      - run: npm run dist -- -c.extraMetadata.version=99.0.0 -c.directories.output=next
+      - name: Install it and update it
+        run: |
+          cp current/PathVisualizer-Setup-*.exe "$RUNNER_TEMP/setup.exe"
+          powershell -Command "Start-Process -Wait '$(cygpath -w "$RUNNER_TEMP/setup.exe")' /S"
+          exe=$(find "$LOCALAPPDATA/Programs" -name 'Path Visualizer.exe' | head -1)
+          node tools/check-update.js "$(cygpath -w "$exe")" update.png next
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with: { name: screenshot-update, path: 'app/update*.png' }
 
   # On Intel because GitHub's Apple silicon machines are often all taken. The .dmg is for both.
   mac:
@@ -80,7 +109,7 @@ jobs:
 
   release:
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [windows, mac, mac-check]
+    needs: [windows, update-check, mac, mac-check]
     runs-on: ubuntu-latest
     permissions: { contents: write }
     steps:
@@ -92,5 +121,6 @@ jobs:
         run: |
           v="${GITHUB_REF_NAME#v}"
           test "$v" = "$(jq -r .version app/package.json)"
+          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then echo "It already exists."; exit 0; fi
           gh release create "$GITHUB_REF_NAME" --draft --title "Path Visualizer $v" --notes "" \
-            "files/PathVisualizer-Setup-$v.exe" "files/PathVisualizer-Mac-$v.dmg"
+            "files/PathVisualizer-Setup-$v.exe" "files/PathVisualizer-Mac-$v.dmg" files/latest.yml

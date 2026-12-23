@@ -1,10 +1,11 @@
 'use strict';
 
-const { app, BrowserWindow, Menu, dialog, ipcMain, shell } = require('electron');
+const { app, BrowserWindow, Menu, dialog, ipcMain, net, shell } = require('electron');
 const path = require('path');
 const { createApp } = require('./server');
+const { createUpdates } = require('./lib/updates');
 
-let win = null, backend = null, origin = null;
+let win = null, backend = null, origin = null, updates = null;
 
 async function start() {
   backend = createApp({ stateDir: app.getPath('userData') });
@@ -22,10 +23,27 @@ async function start() {
   win.webContents.setWindowOpenHandler(({ url }) => { if (/^https:/.test(url)) shell.openExternal(url); return { action: 'deny' }; });
   win.webContents.on('will-navigate', (e, url) => { if (!url.startsWith(`${origin}/`)) e.preventDefault(); });
   await win.loadURL(origin);
+  if (app.isPackaged) startUpdates();
 }
 
+function startUpdates() {
+  updates = createUpdates({
+    current: app.getVersion(),
+    platform: process.platform,
+    fetchText: async (url) => { const r = await net.fetch(url, { cache: 'no-store' }); if (!r.ok) throw new Error(String(r.status)); return r.text(); },
+    openExternal: (url) => shell.openExternal(url),
+    autoUpdater: process.platform === 'win32' ? require('electron-updater').autoUpdater : null,
+    onChange: (state) => { if (win && !win.isDestroyed()) win.webContents.send('update', state); },
+  });
+  updates.start();
+}
+
+const fromPage = (e) => !!e.senderFrame && e.senderFrame.url.startsWith(`${origin}/`);
+ipcMain.handle('update-state', (e) => (fromPage(e) && updates ? updates.state() : null));
+ipcMain.handle('update-install', (e) => { if (fromPage(e) && updates) updates.install(); });
+
 ipcMain.handle('pick-folder', async (e) => {
-  if (!e.senderFrame || !e.senderFrame.url.startsWith(`${origin}/`)) return null;
+  if (!fromPage(e)) return null;
   const r = await dialog.showOpenDialog(win, { title: 'Open a robot project', properties: ['openDirectory'] });
   return r.canceled ? null : r.filePaths[0];
 });

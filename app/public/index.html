@@ -26,6 +26,7 @@
       <button id="open-settings" type="button">Settings</button>
       <button id="undo" type="button">Undo</button>
       <button id="redo" type="button">Redo</button>
+      <button id="update-open" type="button" class="update" hidden>Update available</button>
       <span id="status" class="status" role="status"></span>
     </div>
   </header>
@@ -61,6 +62,7 @@
       <div id="sidebar" aria-label="Routine"></div>
     </aside>
   </main>
+  <section id="update" aria-label="App update" hidden></section>
   <dialog id="welcome" aria-label="Open a robot project"></dialog>
   <dialog id="settings" aria-label="Project settings"></dialog>
   <script src="app.js"></script>

@@ -410,3 +410,13 @@ button.primary:hover:not(:disabled) { background: var(--accent); filter: brightn
 .recent { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
 .recent button { width: 100%; display: grid; text-align: left; padding: 8px 12px; border-radius: 8px; overflow-wrap: anywhere; }
 [hidden] { display: none !important; }
+
+/* app update */
+button.update { border-color: var(--accent); color: var(--accent); }
+#update {
+  position: fixed; right: 16px; bottom: 16px; z-index: 5; width: 300px; padding: 14px 16px;
+  background: var(--panel); border: 1px solid var(--line); border-radius: 8px; box-shadow: 0 6px 24px rgba(0, 0, 0, 0.18);
+}
+#update[hidden] { display: none; }
+#update p { margin: 4px 0 0; }
+#update .actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 12px; }
