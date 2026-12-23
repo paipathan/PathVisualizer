@@ -32,8 +32,9 @@ jobs:
       - uses: actions/upload-artifact@v7
         with: { name: screenshot-windows, path: app/dist/windows.png }
 
+  # On Intel because GitHub's Apple silicon machines are often all taken. The .dmg is for both.
   mac:
-    runs-on: macos-latest
+    runs-on: macos-15-intel
     timeout-minutes: 30
     defaults: { run: { working-directory: app } }
     steps:
@@ -53,7 +54,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { os: macos-latest, arch: arm64 }
+          - { os: macos-15, arch: arm64 }
           - { os: macos-15-intel, arch: x86_64 }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15

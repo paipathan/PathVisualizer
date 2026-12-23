@@ -49,7 +49,7 @@ async function main() {
     .then(async (r) => { const b = await r.json(); if (!r.ok) throw new Error(b.error); return b; })`);
   const check = (ok, what) => { if (!ok) throw new Error(`failed: ${what}`); console.log(`ok: ${what}`); };
 
-  for (let i = 0; i < 40 && !(await run('document.readyState === "complete"')); i++) await sleep(250);
+  for (let i = 0; i < 40 && !(await run('location.protocol === "http:" && document.readyState === "complete"')); i++) await sleep(250);
   check(await run('typeof window.pathvizDesktop.pickFolder === "function"'), 'the folder picker is connected');
   const config = await api('POST', '/project', { folder: project });
   check(config.commands.includes('Shoot'), 'opens a project and finds its commands');
