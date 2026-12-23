@@ -36,6 +36,7 @@ async function running(t, proj) {
   return { app, port, call };
 }
 
+const ALL = ['Pedro Pathing', 'Ivy', 'NextFTC', 'Sloth'];
 const DATA = 'TeamCode/src/main/resources/pathviz';
 
 test('finds the project from the root, the module or a folder inside', (t) => {
@@ -59,13 +60,35 @@ test('installs the library once, whatever the build file looks like', (t) => {
   for (const gradle of [undefined, "apply from: '../build.common.gradle'\n", "buildscript {\n    dependencies {\n    }\n}\napply from: '../build.common.gradle'\r\n"]) {
     const p = robotProject(t, gradle);
     const project = P.findProject(p.root);
-    assert.deepEqual(P.libraryStatus(project, jar), { installed: false, current: false });
+    assert.deepEqual(P.libraryStatus(project, jar), { installed: false, current: false, missing: ALL, outdated: [] });
     P.installLibrary(project, jar);
     P.installLibrary(project, jar);
-    assert.deepEqual(P.libraryStatus(project, jar), { installed: true, current: true });
+    assert.deepEqual(P.libraryStatus(project, jar), { installed: true, current: true, missing: [], outdated: [] });
     const text = fs.readFileSync(p.file('TeamCode/build.gradle'), 'utf8');
-    assert.equal(text.split('libs/pathviz.jar').length, 2);
+    for (const once of ['libs/pathviz.jar', 'pedropathing:revhub', 'ivy:pedro', 'v2:robot', 'sinister:Sloth', 'repo.dairy.foundation']) assert.equal(text.split(once).length, 2, once);
+    assert.ok(text.search(/^repositories \{/m) < text.search(/^dependencies \{/m));
     assert.match(text, /^dependencies \{\r?\n {4}implementation files\('libs\/pathviz\.jar'\)/m);
+  }
+});
+
+test('adds only what the project does not have yet, and leaves old versions alone', (t) => {
+  const jar = path.join(__dirname, '../vendor/pathviz.jar');
+  const p = robotProject(t);
+  const project = P.findProject(p.root);
+  const gradle = () => fs.readFileSync(p.file('TeamCode/build.gradle'), 'utf8');
+  p.put('build.dependencies.gradle', "repositories { maven { url 'https://repo.dairy.foundation/releases' } }\ndependencies {\n    implementation 'com.pedropathing:revhub:3.0.1'\n    // implementation 'dev.nextftc.v2:robot:0.2.1'\n}\n");
+  p.put('gradle/libs.versions.toml', 'ivy = { group = "com.pedropathing.ivy", name = "pedro", version = "1.1.1" }\n');
+  assert.deepEqual(P.libraryStatus(project, jar).missing, ['NextFTC', 'Sloth']);
+  P.installLibrary(project, jar);
+  assert.doesNotMatch(gradle(), /pedropathing|repositories/);
+  assert.match(gradle(), /dev\.nextftc\.v2:robot/);
+
+  for (const old of ['com.pedropathing:ftc:2.0.4', 'dev.nextftc:ftc:1.0.1']) {
+    const q = robotProject(t, `dependencies {\n    implementation '${old}'\n}\n// com.android.application\n`);
+    const before = fs.readFileSync(q.file('TeamCode/build.gradle'), 'utf8');
+    assert.throws(() => P.installLibrary(P.findProject(q.root), jar), /old version/);
+    assert.equal(fs.readFileSync(q.file('TeamCode/build.gradle'), 'utf8'), before);
+    assert.ok(!fs.existsSync(q.file('TeamCode/libs')));
   }
 });
 

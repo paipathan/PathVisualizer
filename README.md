@@ -17,11 +17,10 @@ To build it from this repo instead, install [Node.js](https://nodejs.org) (LTS) 
 
 ## Set up a robot project
 
-Your project needs Pedro Pathing 3 and Ivy.
-
 1. Open the app and choose the project folder (the one with `TeamCode` in it).
-2. **Settings → Install library**. This copies `pathviz.jar` into `TeamCode/libs` and adds one line to
-   `TeamCode/build.gradle`. Sync Gradle in Android Studio.
+2. **Settings → Install library**. This copies `pathviz.jar` into `TeamCode/libs` and adds it to
+   `TeamCode/build.gradle`, along with Pedro Pathing 3, Ivy, NextFTC and Sloth if the project doesn't have them.
+   Then click **Sync Now** in Android Studio.
 3. In **Settings**, check the alliance options and enter your teleop names.
 4. Implement `AutoRobot` on your robot class:
 

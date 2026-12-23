@@ -90,27 +90,75 @@ const JAR = 'pathviz.jar';
 const jarPath = (project) => path.join(project.module, 'libs', JAR);
 const DEPENDENCY = /files\s*\(\s*['"]libs\/pathviz\.jar['"]\s*\)/;
 
-function libraryStatus(project, bundled) {
-  const jar = jarPath(project);
-  const installed = fs.existsSync(jar) && DEPENDENCY.test(read(gradleOf(project.module)) || '');
-  const current = installed && fs.existsSync(bundled) && fs.readFileSync(jar).equals(fs.readFileSync(bundled));
-  return { installed, current };
+// What the library runs on. Fresh FTC projects have none of it. `old` matches versions it can't use.
+const NEEDS = [
+  {
+    name: 'Pedro Pathing', has: /com\.pedropathing(:|["'])/, old: /com\.pedropathing:(ftc\b|(core|revhub):[012]\.)/,
+    add: ['com.pedropathing:revhub:3.0.2', 'com.pedropathing:tuning:1.0.3'],
+  },
+  { name: 'Ivy', has: /com\.pedropathing\.ivy/, add: ['com.pedropathing.ivy:pedro:1.1.1'] },
+  {
+    name: 'NextFTC', has: /dev\.nextftc\.v2(:robot|["'])/, old: /dev\.nextftc(:|["'])/,
+    add: ['dev.nextftc.v2:hardware:0.3.0', 'dev.nextftc.v2:robot:0.3.0'],
+  },
+  // NextFTC only brings Sloth along at runtime, but code that uses NextFTC needs it to compile.
+  { name: 'Sloth', has: /dev\.frozenmilk\.sinister(:Sloth|["'])/, add: ['dev.frozenmilk.sinister:Sloth:0.3.2'] },
+];
+const DAIRY = 'https://repo.dairy.foundation/releases/'; // has Sloth
+
+// Unlike in Java, single quotes hold whole strings ('https://...').
+const stripGradle = (src) => src.replace(/"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|\/\*[\s\S]*?\*\/|\/\/[^\n]*/g, (m) => (m[0] === '/' ? ' ' : m));
+
+// Everything the module's build can get dependencies from, without comments.
+function buildFiles(project) {
+  let out = '';
+  for (const dir of new Set([project.module, project.root, path.join(project.root, 'gradle')])) {
+    let names = [];
+    try { names = fs.readdirSync(dir); } catch { continue; }
+    for (const f of names) {
+      if (/\.gradle(\.kts)?$/.test(f)) out += `${stripGradle(read(path.join(dir, f)) || '')}\n`;
+      else if (f.endsWith('.toml')) out += `${(read(path.join(dir, f)) || '').replace(/^\s*#.*$/gm, '')}\n`;
+    }
+  }
+  return out;
 }
 
-// Copies the jar in and adds one line to the module's dependencies.
+// -> missing: names of what the build lacks; outdated: names of what is there but too old to use.
+function libraryStatus(project, bundled) {
+  const jar = jarPath(project);
+  const build = buildFiles(project);
+  const outdated = NEEDS.filter((n) => n.old && n.old.test(build)).map((n) => n.name);
+  const missing = NEEDS.filter((n) => !n.has.test(build) && !outdated.includes(n.name)).map((n) => n.name);
+  const installed = fs.existsSync(jar) && DEPENDENCY.test(stripGradle(read(gradleOf(project.module)) || ''));
+  const current = installed && fs.existsSync(bundled) && fs.readFileSync(jar).equals(fs.readFileSync(bundled));
+  return { installed, current, missing, outdated };
+}
+
+// Copies the jar in, and adds it and whatever it needs to the module's dependencies.
 function installLibrary(project, bundled) {
   if (!fs.existsSync(bundled)) throw new Error('This copy of the app has no library in it. Run "gradlew vendor" in library/.');
+  const { missing, outdated } = libraryStatus(project, bundled);
+  if (outdated.length) throw new Error(`This project uses an old version of ${outdated.join(' and ')}. Update it to Pedro Pathing 3 and NextFTC v2 first; nothing was changed.`);
   const gradle = gradleOf(project.module);
   const src = read(gradle);
+  const kts = gradle.endsWith('.kts');
+  const eol = src.includes('\r\n') ? '\r\n' : '\n';
+  const lines = [];
+  if (!DEPENDENCY.test(stripGradle(src))) lines.push(kts ? `implementation(files("libs/${JAR}"))` : `implementation files('libs/${JAR}')`);
+  for (const n of NEEDS) if (missing.includes(n.name)) for (const d of n.add) lines.push(kts ? `implementation("${d}")` : `implementation '${d}'`);
   let next = src;
-  if (!DEPENDENCY.test(src)) {
-    const eol = src.includes('\r\n') ? '\r\n' : '\n';
-    const line = gradle.endsWith('.kts') ? `    implementation(files("libs/${JAR}"))` : `    implementation files('libs/${JAR}')`;
+  if (lines.length) {
+    const added = lines.map((l) => `    ${l}${eol}`).join('');
     // Only a top-level block: buildscript { dependencies { } } is something else.
     const block = /^dependencies\s*\{[^\n]*\n/m.exec(src);
     next = block
-      ? src.slice(0, block.index + block[0].length) + line + eol + src.slice(block.index + block[0].length)
-      : `${src.replace(/\s*$/, '')}${eol}${eol}dependencies {${eol}${line}${eol}}${eol}`;
+      ? src.slice(0, block.index + block[0].length) + added + src.slice(block.index + block[0].length)
+      : `${src.replace(/\s*$/, '')}${eol}${eol}dependencies {${eol}${added}}${eol}`;
+  }
+  if (missing.includes('Sloth') && !buildFiles(project).includes('repo.dairy.foundation/releases')) {
+    const at = /^dependencies\s*\{/m.exec(next).index;
+    const maven = kts ? `maven { url = uri("${DAIRY}") }` : `maven { url = '${DAIRY}' }`;
+    next = `${next.slice(0, at)}repositories {${eol}    ${maven}${eol}}${eol}${eol}${next.slice(at)}`;
   }
   fs.mkdirSync(path.dirname(jarPath(project)), { recursive: true });
   fs.copyFileSync(bundled, jarPath(project));

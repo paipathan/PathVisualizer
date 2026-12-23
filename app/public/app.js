@@ -1511,15 +1511,17 @@ public static void autos(OpModeManager manager) {
     AutoOpModes.with(Robot::new).register(manager);
 }`;
 
-  function renderLibrary() {
+  function renderLibrary(synced = false) {
     const { library: lib, codeCommands } = S.config;
     const error = h('div', { class: 'error-text', role: 'alert' });
-    const install = async () => { try { applyConfig(await api('/library', { method: 'POST' })); } catch (e) { error.textContent = e.message; } };
+    const install = async () => { try { applyConfig(await api('/library', { method: 'POST' })); renderLibrary(true); } catch (e) { error.textContent = e.message; } };
     setChildren($('#library'),
       h('h3', { text: 'Robot library' }),
-      h('p', {}, !lib.installed ? 'Not installed in this project. Installing copies pathviz.jar into the module\'s libs folder and adds one line to its build.gradle. Sync Gradle in Android Studio afterwards.'
-        : !lib.current ? 'This project has a different version than this app.' : 'Installed.'),
-      !lib.current && h('button', { type: 'button', class: 'primary', onclick: install, text: lib.installed ? 'Update library' : 'Install library' }),
+      h('p', {}, !lib.installed ? `Not installed in this project. Installing copies pathviz.jar into the module's libs folder and adds ${['it', ...lib.missing].join(', ')} to its build.gradle.`
+        : !lib.current ? 'This project has a different version than this app.' : lib.missing.length ? `Installed, but this project is missing ${lib.missing.join(', ')}.` : 'Installed.'),
+      lib.outdated.length > 0 && h('p', { class: 'error-text', text: `${lib.outdated.join(' and ')} in this project is too old for the library. It needs Pedro Pathing 3 and NextFTC v2.` }),
+      (!lib.current || lib.missing.length > 0) && !lib.outdated.length && h('button', { type: 'button', class: 'primary', onclick: install, text: !lib.installed ? 'Install library' : !lib.current ? 'Update library' : 'Add what\'s missing' }),
+      synced && h('p', { text: 'Done. Now click Sync Now in Android Studio.' }),
       error,
       !lib.configured && h('details', { open: lib.installed }, h('summary', { text: 'Code to add to your robot' }),
         h('pre', { text: SETUP_CODE })),
