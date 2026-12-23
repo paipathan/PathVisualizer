@@ -1199,7 +1199,7 @@
         h('p', { text: 'Select a path or point on the field or in the list. Changes are saved as you make them.' }),
         h('dl', {},
           [['P', 'Draw new paths'], ['Esc', 'Stop drawing / deselect'], ['Drag', 'Move a point'], ['Shift', 'Whole inches · free heading'],
-            ['Dbl-click', 'Add a control point to a path'], ['Space', 'Play the auto'], ['Arrows', 'Nudge selected point'], ['Delete', 'Remove selection'], ['Ctrl+Z', 'Undo (Shift: redo)']]
+            ['Dbl-click', 'Add a control point to a path'], ['Space', 'Play the auto'], ['Arrows', 'Nudge selected point'], ['Delete', 'Remove selection'], [/^Mac/.test(navigator.platform) ? '⌘Z' : 'Ctrl+Z', 'Undo (Shift: redo)']]
             .flatMap(([k, v]) => [h('dt', { text: k }), h('dd', { text: v })]))));
       return;
     }

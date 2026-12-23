@@ -1,7 +1,7 @@
 {
   "name": "path-visualizer",
   "productName": "Path Visualizer",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "private": true,
   "description": "Draw FTC autos for Pedro Pathing and Ivy",
   "author": "Path Visualizer",
@@ -10,6 +10,7 @@
     "start": "electron .",
     "web": "node server.js",
     "test": "node --test",
+    "test:packaged": "node tools/check-packaged.js",
     "dist": "electron-builder --publish never"
   },
   "build": {
@@ -36,9 +37,20 @@
       "artifactName": "PathVisualizer-Setup-${version}.${ext}"
     },
     "mac": {
+      "category": "public.app-category.developer-tools",
       "target": [
-        "dmg"
-      ]
+        {
+          "target": "dmg",
+          "arch": [
+            "universal"
+          ]
+        }
+      ],
+      "identity": "-",
+      "hardenedRuntime": false
+    },
+    "dmg": {
+      "artifactName": "PathVisualizer-Mac-${version}.${ext}"
     },
     "linux": {
       "target": [

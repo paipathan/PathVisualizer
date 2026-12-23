@@ -9,11 +9,18 @@ and Ivy commands. It has two halves:
 
 ## Install the app
 
-Run the installer (`PathVisualizer-Setup-….exe`) if someone gave you one. Windows may warn about an
-unknown publisher, because the installer isn't signed.
+Download it from the [latest release](https://github.com/paipathan/PathVisualizer/releases/latest).
 
-To build it from this repo instead, install [Node.js](https://nodejs.org) (LTS) and double-click
-`setup.bat`.
+**Windows:** run `PathVisualizer-Setup-….exe`. Windows may warn about an unknown publisher, because the
+installer isn't signed. Click **More info → Run anyway**.
+
+**Mac** (Apple silicon and Intel): open `PathVisualizer-Mac-….dmg` and drag Path Visualizer into
+Applications. The app isn't notarized by Apple, so the first time you open it macOS blocks it. Click **Done**,
+then go to **System Settings → Privacy & Security**, scroll down and click **Open Anyway**. You only do this
+once per version.
+
+To build it from this repo instead, install [Node.js](https://nodejs.org) (LTS). On Windows, double-click
+`setup.bat`. On a Mac, run `cd app && npm ci && npm run dist` and open the `.dmg` in `app/dist`.
 
 ## Set up a robot project
 
@@ -116,10 +123,14 @@ npm install
 npm start               # the desktop app
 npm run web             # or in a browser, at http://localhost:4141
 npm test
-npm run dist            # the installer, in app/dist
+npm run dist            # the installer for the computer you're on, in app/dist
 ```
 
-After changing the library, run `gradlew vendor` in `library/` (needs a JDK). It runs the tests and puts
+GitHub builds and checks both installers on every push. To release, raise the version in
+`app/package.json` and push a matching tag (`v0.1.2`). That makes a draft release with both installers;
+add notes and publish it.
+
+After changing the library, run `gradlew vendor` (`./gradlew vendor` on a Mac) in `library/` (needs a JDK). It runs the tests and puts
 the new jar in `app/vendor`, which is the one the app installs.
 
 The file format is defined in `app/lib/format.js` and read by `Settings.java` and `AutoFile.java`. Change

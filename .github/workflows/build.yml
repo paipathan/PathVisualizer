@@ -1,0 +1,95 @@
+name: Build
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    defaults: { run: { working-directory: app, shell: bash } }
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with: { node-version: 24, cache: npm, cache-dependency-path: app/package-lock.json }
+      - run: npm ci
+      - run: npm test
+      - run: npm run dist
+      - name: Install it and use it
+        run: |
+          cp dist/PathVisualizer-Setup-*.exe "$RUNNER_TEMP/setup.exe"
+          powershell -Command "Start-Process -Wait '$(cygpath -w "$RUNNER_TEMP/setup.exe")' /S"
+          exe=$(find "$LOCALAPPDATA/Programs" -name 'Path Visualizer.exe' | head -1)
+          npm run test:packaged -- "$exe" dist/windows.png
+      - uses: actions/upload-artifact@v7
+        with: { name: windows, path: 'app/dist/PathVisualizer-Setup-*.exe', if-no-files-found: error }
+      - uses: actions/upload-artifact@v7
+        with: { name: screenshot-windows, path: app/dist/windows.png }
+
+  mac:
+    runs-on: macos-latest
+    timeout-minutes: 30
+    defaults: { run: { working-directory: app } }
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with: { node-version: 24, cache: npm, cache-dependency-path: app/package-lock.json }
+      - run: npm ci
+      - run: npm test
+      - run: npm run dist
+      - uses: actions/upload-artifact@v7
+        with: { name: mac, path: 'app/dist/PathVisualizer-Mac-*.dmg', if-no-files-found: error }
+
+  # The .dmg itself, on both kinds of Mac.
+  mac-check:
+    needs: mac
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: macos-latest, arch: arm64 }
+          - { os: macos-15-intel, arch: x86_64 }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with: { node-version: 24 }
+      - uses: actions/download-artifact@v8
+        with: { name: mac, path: dmg }
+      - name: Install it and use it
+        run: |
+          test "$(uname -m)" = "${{ matrix.arch }}"
+          hdiutil attach dmg/*.dmg -mountpoint "$RUNNER_TEMP/disk" -nobrowse
+          ditto "$RUNNER_TEMP/disk/Path Visualizer.app" "/Applications/Path Visualizer.app"
+          app="/Applications/Path Visualizer.app"
+          codesign --verify --deep --strict --verbose=2 "$app"
+          lipo -archs "$app/Contents/MacOS/Path Visualizer"
+          plutil -extract LSMinimumSystemVersion raw "$app/Contents/Info.plist"
+          node app/tools/check-packaged.js "$app/Contents/MacOS/Path Visualizer" mac.png
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with: { name: 'screenshot-mac-${{ matrix.arch }}', path: mac.png }
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [windows, mac, mac-check]
+    runs-on: ubuntu-latest
+    permissions: { contents: write }
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with: { pattern: '{windows,mac}', path: files, merge-multiple: true }
+      - name: Make a draft release
+        env: { GH_TOKEN: '${{ github.token }}' }
+        run: |
+          v="${GITHUB_REF_NAME#v}"
+          test "$v" = "$(jq -r .version app/package.json)"
+          gh release create "$GITHUB_REF_NAME" --draft --title "Path Visualizer $v" --notes "" \
+            "files/PathVisualizer-Setup-$v.exe" "files/PathVisualizer-Mac-$v.dmg"
