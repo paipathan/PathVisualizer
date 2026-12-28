@@ -62,7 +62,7 @@ final class PathEvents {
         PathEvents watcher = new PathEvents(follower, path, leadSeconds);
         for (AutoFile.Event e : events) {
             if (e.zone) watcher.zones.add(new Zone(e.from, e.to, e.speed));
-            else watcher.markers.add(new Marker(e.at, free(NamedCommands.create(e.command))));
+            else watcher.markers.add(new Marker(e.at, free(PathVisualizer.namedCommand(e.command))));
         }
         watcher.markers.sort(Comparator.comparingDouble(m -> m.at));
         Command watch = new CommandBuilder()

@@ -16,7 +16,7 @@ withApp(exe, async ({ tmp, run, api, reload, screenshot }) => {
   const config = await api('POST', '/project', { folder: project });
   check(config.commands.includes('Shoot'), 'opens a project and finds its commands');
   check((await api('POST', '/library', {})).library.installed, 'installs the library');
-  check(fs.statSync(path.join(module_, 'libs', 'pathviz.jar')).size > 1000, 'the jar is in the project');
+  check(fs.statSync(path.join(module_, 'libs', 'pathviz', 'pathviz', 'local', 'pathviz-local.jar')).size > 1000, 'the jar is in the project');
   await api('POST', '/autos', { name: 'Check' });
   check(fs.existsSync(path.join(module_, 'src', 'main', 'resources', 'pathviz', 'autos', 'Check.json')), 'saves an auto');
   await reload();

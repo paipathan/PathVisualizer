@@ -15,6 +15,7 @@
   --hover: #f0f0ed;
   --card: #f0f0ed;
   --warn: #b26a00;
+  --caution: #dba100;
   --zone: #f5c518;
   --pin: #ea4335;
 }
@@ -36,6 +37,7 @@
     --hover: #202024;
     --card: #242429;
     --warn: #ffb74d;
+    --caution: #f5c518;
   }
 }
 
@@ -285,6 +287,8 @@ input.invalid { border-color: var(--danger); }
   cursor: pointer;
 }
 #field .path.sel .line { stroke: var(--accent); stroke-width: 3.5px; }
+#field .path.joined .line { stroke: var(--accent); }
+#field .join { fill: none; stroke: #e0359b; stroke-width: 2.5px; vector-effect: non-scaling-stroke; pointer-events: none; }
 #field .hull { fill: none; stroke: var(--accent); stroke-width: 1px; stroke-dasharray: 4 4; vector-effect: non-scaling-stroke; opacity: 0.7; }
 #field .label {
   font: 2.7px system-ui, sans-serif;
@@ -338,6 +342,7 @@ input.invalid { border-color: var(--danger); }
 .event-head { display: flex; align-items: center; gap: 6px; }
 .event-head input { width: 56px; }
 .event-head button { margin-left: auto; }
+.event-head select { flex: 1; min-width: 0; }
 .section-head.spaced { margin-top: 14px; }
 #field .zone { fill: none; stroke: var(--zone); stroke-width: 6px; opacity: 0.9; vector-effect: non-scaling-stroke; stroke-linecap: butt; }
 #field .zone-label { fill: var(--zone); }
@@ -394,7 +399,7 @@ button.icon:hover:not(:disabled) { background: color-mix(in srgb, var(--ink) 10%
 button.icon svg, .steps li > svg, .problem svg { display: block; width: 22px; height: 22px; fill: currentColor; flex: none; }
 .steps .i-duplicate { color: var(--accent); }
 .steps .i-trash { color: var(--danger); }
-.problem { flex: none; color: var(--warn); }
+.problem { flex: none; color: var(--caution); }
 
 .add { position: relative; }
 .add-menu {
@@ -410,7 +415,6 @@ button.icon svg, .steps li > svg, .problem svg { display: block; width: 22px; he
 
 
 .note { margin-bottom: 12px; padding: 8px 12px; border: 1px solid var(--line); border-radius: 8px; }
-.note.warn { border-color: var(--danger); }
 .spaced { margin-top: 14px; }
 
 /* dialogs */
@@ -472,6 +476,10 @@ button.update { border-color: var(--accent); color: var(--accent); }
 .between .arrow { line-height: 34px; color: var(--muted); }
 .numbers { display: flex; gap: 8px; margin-bottom: 14px; }
 .numbers .labelled { flex: 1; }
+#details .title .what { padding: 6px 0; font-size: 16px; }
+.use { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 28px; margin-top: 6px; }
+.use > span { min-width: 0; overflow-wrap: anywhere; color: var(--muted); }
+.use .small { flex: none; padding: 3px 10px; border-radius: 6px; }
 #details .event { gap: 6px; margin-bottom: 14px; }
 #details .event-head .link { min-width: 0; margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 #details .event-head .remove { margin-left: auto; width: 28px; height: 28px; color: var(--muted); }

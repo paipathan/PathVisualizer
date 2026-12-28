@@ -20,7 +20,7 @@ function robotProject(dir) {
   fs.mkdirSync(path.join(module_, 'src', 'main', 'java'), { recursive: true });
   fs.writeFileSync(path.join(dir, 'settings.gradle'), "include ':TeamCode'\n");
   fs.writeFileSync(path.join(module_, 'build.gradle'), "apply from: '../build.common.gradle'\n\ndependencies {\n}\n");
-  fs.writeFileSync(path.join(module_, 'src', 'main', 'java', 'Robot.java'), 'import pathviz.NamedCommands; class Robot { void a() { NamedCommands.register("Shoot", () -> x); } }');
+  fs.writeFileSync(path.join(module_, 'src', 'main', 'java', 'Robot.java'), 'import pathviz.PathVisualizer; class Robot { void a() { PathVisualizer.registerNamedCommand("Shoot", x); } }');
   return module_;
 }
 

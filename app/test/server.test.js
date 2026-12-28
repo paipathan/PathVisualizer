@@ -15,11 +15,11 @@ function robotProject(t, gradle = "apply from: '../build.common.gradle'\n\ndepen
   const put = (f, text) => { const full = path.join(root, f); fs.mkdirSync(path.dirname(full), { recursive: true }); fs.writeFileSync(full, text); return full; };
   put('settings.gradle', "include ':TeamCode'");
   put('TeamCode/build.gradle', gradle);
-  put('TeamCode/src/main/java/a/Auto.java', `package a; import pathviz.NamedCommands;
+  put('TeamCode/src/main/java/a/Auto.java', `package a; import pathviz.PathVisualizer;
     class Auto { String url = "http://x"; void i() {
-      NamedCommands.register("Shoot", () -> x); // NamedCommands.register("Commented", null)
-      NamedCommands
-          .register( "Say \\"hi\\"", () -> y); other.register("Other", 1); } }`);
+      PathVisualizer.registerNamedCommand("Shoot", x); // PathVisualizer.registerNamedCommand("Commented", null)
+      PathVisualizer
+          .registerNamedCommand( "Say \\"hi\\"", y); other.register("Other", 1); } }`);
   put('TeamCode/src/main/java/a/Constants.java', 'c.maxAchievableForwardVelocity.set(76.2); c.linearBrakeCoefficients.set(Matrix.diag(0.05, 0.06));');
   t.after(() => fs.rmSync(root, { recursive: true, force: true, maxRetries: 5 }));
   return { root, put, file: (f) => path.join(root, f) };
@@ -65,10 +65,30 @@ test('installs the library once, whatever the build file looks like', (t) => {
     P.installLibrary(project, jar);
     assert.deepEqual(P.libraryStatus(project, jar), { installed: true, current: true, missing: [], outdated: [] });
     const text = fs.readFileSync(p.file('TeamCode/build.gradle'), 'utf8');
-    for (const once of ['libs/pathviz.jar', 'pedropathing:revhub', 'ivy:pedro', 'v2:robot', 'sinister:Sloth', 'repo.dairy.foundation']) assert.equal(text.split(once).length, 2, once);
+    for (const once of ['pathviz:pathviz:local', "url = 'libs'", 'pedropathing:revhub', 'ivy:pedro', 'v2:robot', 'sinister:Sloth', 'repo.dairy.foundation']) assert.equal(text.split(once).length, 2, once);
     assert.ok(text.search(/^repositories \{/m) < text.search(/^dependencies \{/m));
-    assert.match(text, /^dependencies \{\r?\n {4}implementation files\('libs\/pathviz\.jar'\)/m);
+    assert.match(text, /^dependencies \{\r?\n {4}implementation 'pathviz:pathviz:local'/m);
+    // Android Studio shows the docs from the sources.
+    for (const end of ['.jar', '-sources.jar', '.pom']) assert.ok(fs.existsSync(p.file(`TeamCode/libs/pathviz/pathviz/local/pathviz-local${end}`)), end);
   }
+});
+
+test('moves a project over from the plain jar of older versions', (t) => {
+  const jar = path.join(__dirname, '../vendor/pathviz.jar');
+  const p = robotProject(t);
+  const project = P.findProject(p.root);
+  P.installLibrary(project, jar);
+  const gradle = p.file('TeamCode/build.gradle');
+  const now = fs.readFileSync(gradle, 'utf8');
+  fs.writeFileSync(gradle, now.replace("'pathviz:pathviz:local'", "files('libs/pathviz.jar')").replace("    maven { url = 'libs' }\n", ''));
+  fs.rmSync(p.file('TeamCode/libs/pathviz'), { recursive: true });
+  p.put('TeamCode/libs/pathviz.jar', 'old');
+  p.put('TeamCode/libs/other.jar', 'theirs');
+  assert.deepEqual(P.libraryStatus(project, jar), { installed: true, current: false, missing: [], outdated: [] });
+  P.installLibrary(project, jar);
+  assert.deepEqual(P.libraryStatus(project, jar), { installed: true, current: true, missing: [], outdated: [] });
+  assert.doesNotMatch(fs.readFileSync(gradle, 'utf8'), /pathviz\.jar/);
+  assert.deepEqual(fs.readdirSync(p.file('TeamCode/libs')).sort(), ['other.jar', 'pathviz']);
 });
 
 test('adds only what the project does not have yet, and leaves old versions alone', (t) => {
@@ -80,7 +100,7 @@ test('adds only what the project does not have yet, and leaves old versions alon
   p.put('gradle/libs.versions.toml', 'ivy = { group = "com.pedropathing.ivy", name = "pedro", version = "1.1.1" }\n');
   assert.deepEqual(P.libraryStatus(project, jar).missing, ['NextFTC', 'Sloth']);
   P.installLibrary(project, jar);
-  assert.doesNotMatch(gradle(), /pedropathing|repositories/);
+  assert.doesNotMatch(gradle(), /pedropathing|dairy/);
   assert.match(gradle(), /dev\.nextftc\.v2:robot/);
 
   for (const old of ['com.pedropathing:ftc:2.0.4', 'dev.nextftc:ftc:1.0.1']) {
@@ -130,6 +150,15 @@ test('creates, edits, copies and deletes autos', async (t) => {
 
   const before = (await call('GET', '/autos/Two%20Tip')).body;
   await call('POST', '/autos', { name: 'Other' });
+  const order = async () => (await call('GET', '/autos')).body.map((x) => x.name);
+  const age = (name, seconds) => fs.utimesSync(path.join(p.root, DATA, 'autos', `${name}.json`), seconds, seconds);
+  age('Other', 1000); age('Two Tip', 2000);
+  assert.deepEqual(await order(), ['Two Tip', 'Other'], 'the last edited is first');
+  const { settings } = (await call('GET', '/config')).body;
+  for (const drawnAlliance of ['blue', 'red']) await call('PUT', '/settings', { ...settings, drawnAlliance });
+  assert.deepEqual(await order(), ['Two Tip', 'Other'], 'redrawing for the other alliance keeps the order');
+  await call('PUT', '/autos/Other', auto);
+  assert.deepEqual(await order(), ['Other', 'Two Tip']);
   assert.equal((await call('POST', '/autos/Two%20Tip', { name: 'other' })).status, 409);
   assert.equal((await call('POST', '/autos/Two%20Tip', { name: '../x' })).status, 400);
   assert.equal((await call('POST', '/autos/Nope', { name: 'Yes' })).status, 404);
@@ -172,19 +201,16 @@ test('notices edits made elsewhere', async (t) => {
   await new Promise((r) => { setTimeout(r, 700); });
   events.length = 0;
   p.put(`${DATA}/autos/B.json`, F.stringifyAuto(F.newAuto(F.DEFAULT_SETTINGS)));
-  p.put('TeamCode/src/main/java/a/More.java', 'import pathviz.*; class M { { NamedCommands.register("Climb", () -> z); } }');
+  p.put('TeamCode/src/main/java/a/More.java', 'import pathviz.*; class M { { PathVisualizer.registerNamedCommand("Climb", z); } }');
   for (let i = 0; i < 40 && !(/"autos"/.test(events.join('')) && /"config"/.test(events.join(''))); i++) await new Promise((r) => { setTimeout(r, 100); });
   assert.match(events.join(''), /"type":"autos","names":\["B"\]/);
   assert.match(events.join(''), /"type":"config"/);
   assert.ok((await call('GET', '/config')).body.commands.includes('Climb'));
 });
 
-test('teleop names are optional, kept, and checked', () => {
-  const old = { ...F.DEFAULT_SETTINGS };
-  delete old.teleops;
-  assert.deepEqual(F.readSettings(old).teleops, { red: '', blue: '' });
-  assert.deepEqual(F.readSettings({ ...old, teleops: { red: '🥩 Red' } }).teleops, { red: '🥩 Red', blue: '' });
-  assert.throws(() => F.readSettings({ ...old, teleops: { red: ' x' } }), /Teleop/);
+test('settings written by older versions still open, and keep what this one does not use', () => {
+  const teleops = { red: 'Red', blue: '' };
+  assert.deepEqual(F.readSettings({ ...F.DEFAULT_SETTINGS, teleops }).teleops, teleops);
 });
 
 test('drawing for the other alliance redraws the autos', () => {

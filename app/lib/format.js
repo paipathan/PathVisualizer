@@ -19,8 +19,6 @@ const DEFAULT_SETTINGS = {
   symmetry: 'rotate',
   eventLeadSeconds: 0.1,
   robot: { width: 18, length: 18 },
-  // Driver Station names of the teleops to select after an auto; empty for none.
-  teleops: { red: '', blue: '' },
   // Numbers left out here are read from the project's Pedro constants.
   motion: {},
   // Only the app reads these. boxes is null for DEFAULT_COLLISIONS.
@@ -56,7 +54,6 @@ function readSettings(json) {
   const s = {
     ...DEFAULT_SETTINGS, ...json,
     robot: { width: robot.width, length: robot.length },
-    teleops: { ...DEFAULT_SETTINGS.teleops, ...json.teleops },
     motion: { ...json.motion },
     collisions: { ...DEFAULT_SETTINGS.collisions, ...json.collisions },
     commands: json.commands || [],
@@ -65,7 +62,6 @@ function readSettings(json) {
   need(['red', 'blue'].includes(s.drawnAlliance), 'Drawn alliance must be red or blue');
   need(SYMMETRIES.includes(s.symmetry), 'Unknown field symmetry');
   need(num(s.eventLeadSeconds, 0, 5), 'Marker lead must be 0 to 5 seconds');
-  need([s.teleops.red, s.teleops.blue].every((n) => n === '' || isCommand(n)), 'Teleop names must be up to 80 characters, without spaces at the ends');
   need(num(s.robot.width, 1, 60) && num(s.robot.length, 1, 60), 'Robot size must be 1 to 60 inches');
   for (const k of Object.keys(s.motion)) {
     need(MOTION.includes(k), `Unknown motion setting ${k}`);

@@ -302,15 +302,50 @@
     });
   }
 
-  function renamePoint(oldName, newName) {
-    edit((m) => {
-      point(oldName, m).name = newName;
-      for (const p of m.paths) {
-        p.pts = p.pts.map((n) => (n === oldName ? newName : n));
-        for (const k of ['from', 'to', 'point']) if (p.heading && p.heading[k] === oldName) p.heading[k] = newName;
-      }
-      if (S.selection?.type === 'point') S.selection.name = newName;
+  // Everything that uses one point uses the other instead.
+  function swapPoint(m, from, to) {
+    for (const p of m.paths) {
+      p.pts = p.pts.map((n) => (n === from ? to : n));
+      for (const k of ['from', 'to', 'point']) if (p.heading && p.heading[k] === from) p.heading[k] = to;
+    }
+    m.points = m.points.filter((p) => p.name !== from);
+  }
+
+  // The path ends at a point, grouped by visit: a path and the one that drives on from it stay
+  // together. With a single visit, its ends are listed one by one.
+  function visits(name, m = S.model) {
+    const groups = [];
+    for (const path of m.paths) {
+      if (path.pts[0] === name) groups.push([{ path, end: 'start' }]);
+      if (path.pts[path.pts.length - 1] === name) groups.push([{ path, end: 'end' }]);
+    }
+    const ends = groups.flat();
+    const driven = m.routine.steps.filter((st) => st.type === 'path' && st.path).map((st) => pathNamed(st.path, m));
+    const link = (list, when = () => true) => list.slice(1).forEach((next, i) => {
+      if (!when(list[i], next)) return;
+      const a = groups.find((g) => g.some((x) => x.path === list[i] && x.end === 'end'));
+      const b = groups.find((g) => g.some((x) => x.path === next && x.end === 'start'));
+      if (a && b && a !== b) { a.push(...b); groups.splice(groups.indexOf(b), 1); }
     });
+    link(driven);
+    link(m.paths, (a, b) => !driven.includes(a) || !driven.includes(b));
+    return groups.length > 1 ? groups : ends.map((x) => [x]);
+  }
+
+  // Gives these path ends a point of their own, in the same place, ready to be dragged away.
+  function detach(name, ends) {
+    edit((m) => {
+      const copy = uniqueName('Point ', m.points.length);
+      m.points.push({ ...point(name, m), name: copy });
+      for (const { path, end } of ends) {
+        path.pts[end === 'start' ? 0 : path.pts.length - 1] = copy;
+        const hd = path.heading, key = end === 'start' ? 'from' : 'to';
+        if (hd[key] === name) hd[key] = copy;
+        if (hd.point === name) hd.point = copy;
+      }
+      S.selection = { type: 'point', name: copy };
+    });
+    flash('Detached. Drag it where you want it');
   }
 
   function renamePath(oldName, newName) {
@@ -321,10 +356,10 @@
     });
   }
 
-  // Control points belong to their curve; drop the ones nothing else uses.
+  // Points only exist as part of a path. With no paths left, one stays to draw on from.
   function dropOrphans(m, names) {
     for (const n of names) {
-      if (!roles(n, m).length && !isStart(n)) m.points = m.points.filter((p) => p.name !== n);
+      if (!roles(n, m).length && (m.paths.length || n !== names[0])) m.points = m.points.filter((p) => p.name !== n);
     }
   }
 
@@ -334,10 +369,9 @@
     edit((m) => {
       const p = pathNamed(name, m);
       if (!p) return;
-      const controls = p.pts.slice(1, -1);
       m.paths = m.paths.filter((x) => x !== p);
       if (m.routine && !m.routine.locked) m.routine.steps = m.routine.steps.filter((st) => st.path !== name);
-      dropOrphans(m, controls);
+      dropOrphans(m, p.pts);
       S.selection = null;
       S.selStep = null;
     });
@@ -347,9 +381,8 @@
 
   function deletePoint(name) {
     const r = roles(name);
-    const removable = r.every((x) => x.interior && !x.heading);
-    if (!removable) {
-      flash(`${name} is used by ${r.map((x) => x.path.name).join(', ')}`, true);
+    if (!r.every((x) => x.interior && !x.heading)) {
+      flash(`This is part of ${r.map((x) => x.path.name).join(', ')}. Delete the path instead`, true);
       return;
     }
     edit((m) => {
@@ -359,7 +392,8 @@
         syncKind(path);
       }
       m.points = m.points.filter((p) => p.name !== name);
-      S.selection = null;
+      // Go back to the point's path, unless a path is selected already.
+      if (S.selection?.type === 'point') S.selection = r.length ? { type: 'path', name: r[0].path.name } : null;
     });
   }
 
@@ -395,17 +429,6 @@
       const index = 1 + Math.round((best / (list.length - 1)) * controls);
       const name = insertControl(m, p, clamp(index, 1, p.pts.length - 1), q.x, q.y);
       S.selection = { type: 'point', name };
-    });
-  }
-
-  function setEndpoint(path, index, newName) {
-    edit((m) => {
-      const p = pathNamed(path, m);
-      const pos = index === 0 ? 0 : p.pts.length - 1;
-      const old = p.pts[pos];
-      p.pts[pos] = newName;
-      const hd = p.heading;
-      for (const k of ['from', 'to', 'point']) if (hd[k] === old) hd[k] = newName;
     });
   }
 
@@ -498,6 +521,8 @@
 
     drawHits();
     const sel = S.selection;
+    // A selected pose lights up every path that moves with it.
+    const joined = new Set(sel?.type === 'point' && !isControl(sel.name) ? visits(sel.name).flat().map((x) => x.path) : []);
     const ordered = [...m.paths].sort((a, b) => (sel?.type === 'path' && sel.name === a.name ? 1 : 0) - (sel?.type === 'path' && sel.name === b.name ? 1 : 0));
     for (const p of ordered) {
       const list = samples(m, p);
@@ -505,7 +530,7 @@
       const isSel = sel?.type === 'path' && sel.name === p.name;
       const pts = list.map((q) => `${q.x},${flipY(q.y)}`).join(' ');
       const mid = list[Math.floor(list.length / 2)];
-      const g = s('g', { class: `path${isSel ? ' sel' : ''}`, 'data-path': p.name },
+      const g = s('g', { class: `path${isSel ? ' sel' : joined.has(p) ? ' joined' : ''}`, 'data-path': p.name },
         s('polyline', { class: 'hit', points: pts }),
         s('polyline', { class: 'line', points: pts }),
         // Only the selected path is named; the rest stay clean.
@@ -528,7 +553,7 @@
     if (evStep && sel?.type === 'path') drawEvents(pathNamed(sel.name), evStep);
     if (sel?.type === 'path') drawHeadingTargets(pathNamed(sel.name));
 
-    // Every pose keeps its dot, unlabeled (hover for the name). Control points only show for the
+    // Every pose keeps its dot, unlabeled. Control points only show for the
     // selected path, or the path of the selected control point.
     const shownPaths = new Set(sel?.type === 'path' ? [sel.name] : []);
     if (sel?.type === 'point') roles(sel.name).filter((r) => r.interior).forEach((r) => shownPaths.add(r.path.name));
@@ -538,7 +563,9 @@
       return true;
     };
 
-    for (const p of m.points) {
+    // The selected one goes on top, so a point just detached is the one that gets dragged.
+    const picked = (p) => (sel?.type === 'point' && sel.name === p.name ? 1 : 0);
+    for (const p of [...m.points].sort((a, b) => picked(a) - picked(b))) {
       const ctrl = isControl(p.name);
       if (!isShown(p, ctrl)) continue;
       const isSel = sel?.type === 'point' && sel.name === p.name;
@@ -547,7 +574,6 @@
       g.append(ctrl
         ? s('rect', { class: 'dot', x: -1.2, y: -1.2, width: 2.4, height: 2.4 })
         : s('circle', { class: 'dot', r: 1.6 }));
-      g.append(s('title', {}, document.createTextNode(p.name)));
       layers.points.append(g);
     }
     renderOverlay();
@@ -608,6 +634,8 @@
       const turn = S.selection?.type === 'point' && !readonly() && { 'data-handle': p.name };
       layers.overlay.append(s('g', { transform: `translate(${p.x},${y}) rotate(${-p.h})` }, robotShape('', turn)));
     }
+    const spot = S.drag?.join ? point(S.drag.join) : S.mode === 'add' && S.cursor?.join ? S.cursor : null;
+    if (spot) layers.overlay.append(s('circle', { class: 'join', cx: spot.x, cy: flipY(spot.y), r: 3 }));
     for (const g of S.guides || []) {
       const n = size();
       layers.overlay.append(g.axis === 'x'
@@ -671,6 +699,27 @@
     return out;
   };
 
+  // The pose a dragged one would join if it were let go here. Not one it was on when the drag
+  // began (it was just detached from it) until it has been away, and never both ends of a path.
+  const JOIN = 2.5;
+  function joinTarget(d, q, e) {
+    let best = null;
+    for (const p of S.model.points) {
+      if (p.name === d.name || isControl(p.name)) continue;
+      const dist = Math.hypot(p.x - q.x, p.y - q.y);
+      if (dist > JOIN) { d.on.delete(p.name); continue; }
+      if (e.altKey || d.on.has(p.name) || S.model.paths.some((x) => x.pts.includes(d.name) && x.pts.includes(p.name))) continue;
+      if (!best || dist < best.dist) best = { p, dist };
+    }
+    return best && best.p;
+  }
+
+  // While drawing, an existing pose under the pointer is used as it is.
+  const poseUnder = (e) => {
+    const el = e.target.closest('[data-point]');
+    return el && !isControl(el.dataset.point) ? point(el.dataset.point) : null;
+  };
+
   function bindField() {
     const svg = $('#field');
 
@@ -683,7 +732,7 @@
 
       if (S.mode === 'add' && !readonly()) {
         const q = snapPoint(clientToField(e), e);
-        addSegment(ptEl ? ptEl.dataset.point : null, q.x, q.y);
+        addSegment(poseUnder(e)?.name, q.x, q.y);
         return;
       }
       const htEl = e.target.closest('[data-htarget]');
@@ -702,7 +751,9 @@
         svg.setPointerCapture(e.pointerId);
       } else if (ptEl) {
         S.selection = { type: 'point', name: ptEl.dataset.point };
-        S.drag = readonly() ? null : { type: 'move', name: ptEl.dataset.point, moved: false };
+        const p = point(ptEl.dataset.point);
+        const on = new Set(S.model.points.filter((o) => Math.hypot(o.x - p.x, o.y - p.y) <= JOIN).map((o) => o.name));
+        S.drag = readonly() ? null : { type: 'move', name: p.name, h: p.h, on, moved: false };
         if (S.drag) svg.setPointerCapture(e.pointerId);
         renderAll();
       } else if (pathEl) {
@@ -755,9 +806,16 @@
         }
         const p = point(d.name);
         if (d.type === 'move') {
+          const to = isControl(d.name) ? null : joinTarget(d, raw, e);
+          d.join = to && to.name;
+          if (to) {
+            S.guides = [];
+            Object.assign(p, { x: to.x, y: to.y, h: to.h });
+            changed();
+            return;
+          }
           const q = snapPoint(raw, e, d.name);
-          p.x = q.x;
-          p.y = q.y;
+          Object.assign(p, { x: q.x, y: q.y, h: d.h });
         } else {
           const a = deg(Math.atan2(raw.y - p.y, raw.x - p.x));
           p.h = normDeg(e.shiftKey ? Math.round(a) : Math.round(a / 90) * 90);
@@ -765,7 +823,9 @@
         fitPoint(p);
         changed();
       } else if (S.mode === 'add') {
-        S.cursor = snapPoint(raw, e);
+        const p = poseUnder(e);
+        if (p) S.guides = [];
+        S.cursor = p ? { x: p.x, y: p.y, join: true } : snapPoint(raw, e);
         renderOverlay();
       }
     });
@@ -775,7 +835,19 @@
       if (pathEl && !readonly() && S.mode !== 'add') addControlAt(pathEl.dataset.path, clientToField(e));
     });
 
-    const endDrag = () => { S.drag = null; if (S.guides && S.guides.length) { S.guides = []; renderOverlay(); } };
+    const endDrag = (e) => {
+      const d = S.drag;
+      S.drag = null;
+      if (d && d.join && e.type === 'pointerup') {
+        swapPoint(S.model, d.name, d.join);
+        S.selection = { type: 'point', name: d.join };
+        S.guides = [];
+        changed();
+        flash('Joined. These paths now move together');
+        return;
+      }
+      if (S.guides && S.guides.length) { S.guides = []; renderOverlay(); }
+    };
     svg.addEventListener('pointerup', endDrag);
     svg.addEventListener('pointercancel', endDrag);
     svg.addEventListener('pointerleave', () => { $('#readout').textContent = ''; S.cursor = null; S.guides = []; if (S.mode === 'add') renderOverlay(); });
@@ -812,7 +884,7 @@
     const all = S.config.commands;
     return h('select', { class: c.value ? '' : 'unset', 'aria-label': 'Command', disabled: !routineEditable(), onchange: (e) => onChange(cmdIn(e.target.value)) },
       placeholder(all.length ? 'Choose a command' : 'No commands in your code yet', c.value),
-      c.value && !all.includes(c.value) && option(c.value, `${c.value} (not found)`, true),
+      c.value && !all.includes(c.value) && option(c.value, c.value, true),
       all.map((v) => option(v, v, v === c.value)));
   }
 
@@ -1044,9 +1116,15 @@
   // Why a step can't run yet, if it can't.
   function stepProblem(step) {
     if (!isSet(step)) return { path: 'Choose a path', command: 'Choose a command', wait: 'Type how many seconds to wait' }[step.type] + '. Left out of the auto until then.';
-    if (step.type === 'command' && !S.config.codeCommands.includes(step.value)) return 'Not found in your code';
-    return null;
+    if (step.type === 'command') return notInCode(step.value) ? NOT_FOUND : null;
+    const lost = [...new Set((step.events || []).filter((e) => e.type === 'marker').map((e) => e.command.value).filter(notInCode))];
+    return lost.length ? `${NOT_FOUND}: ${lost.join(', ')}` : null;
   }
+
+  // The auto won't build on the robot while it uses one of these.
+  const NOT_FOUND = 'Not found in your code';
+  const notInCode = (name) => !!name && !S.config.codeCommands.includes(name);
+  const problemIcon = (text) => text && h('span', { class: 'problem', role: 'img', title: text, 'aria-label': text }, icon('warning'));
 
   function stepRow(step, i) {
     const ed = routineEditable();
@@ -1066,7 +1144,7 @@
     },
     icon('grip'),
     h('div', { class: 'step-body' }, body),
-    problem && h('span', { class: 'problem', role: 'img', title: problem, 'aria-label': problem }, icon('warning')),
+    problemIcon(problem),
     h('button', { type: 'button', class: 'icon', disabled: !ed, title: 'Duplicate', 'aria-label': 'Duplicate step', onclick: () => duplicateStep(i) }, icon('duplicate')),
     h('button', { type: 'button', class: 'icon', disabled: !ed, title: 'Remove', 'aria-label': 'Remove step', onclick: () => removeStep(i) }, icon('trash')));
     return row;
@@ -1084,24 +1162,9 @@
     if (!r) return null;
     return h('div', { class: 'section' },
       h('div', { class: 'section-head' }, h('span', { text: 'Routine' }), addMenu()),
-      commandNote(r.steps),
+      !S.config.commands.length && h('div', { class: 'note' }, 'No commands yet. Register them in your robot code and they show up here. ',
+        h('button', { type: 'button', class: 'link', onclick: showSetupCode, text: 'How to set up' })),
       r.steps.length ? stepList(r.steps.map(stepRow)) : h('div', { class: 'empty', text: 'Nothing here yet. Add a step with +' }));
-  }
-
-  // Commands the robot code doesn't register would stop the auto from building, so say so here.
-  function commandNote(steps) {
-    const used = steps.flatMap((st) => (st.type === 'command' ? [st.value]
-      : (st.events || []).filter((e) => e.type === 'marker').map((e) => e.command.value)));
-    const missing = [...new Set(used)].filter((c) => c && !S.config.codeCommands.includes(c));
-    if (missing.length) {
-      return h('div', { class: 'note warn' }, h('strong', { text: 'Not found in your code: ' }), missing.join(', '),
-        h('div', { class: 'muted', text: 'The auto fails to build on the robot until these are registered with NamedCommands.register("name", …). Names built in code can\'t be detected.' }));
-    }
-    if (!S.config.commands.length) {
-      return h('div', { class: 'note' }, 'No commands yet. Register them in your robot code and they show up here. ',
-        h('button', { type: 'button', class: 'link', onclick: showSetupCode, text: 'How to set up' }));
-    }
-    return null;
   }
 
   // A straight path is just its two ends. Split it up so a position part-way along (a marker, a
@@ -1304,12 +1367,6 @@
     return h('div', {}, input, err);
   }
 
-  function pointSelect(current, onChange, label) {
-    return h('select', { 'aria-label': label, disabled: readonly(), onchange: (e) => onChange(e.target.value) },
-      S.model.points.filter((p) => !isControl(p.name) || p.name === current)
-        .map((p) => h('option', { value: p.name, selected: p.name === current, text: p.name })));
-  }
-
   function seg(options, current, onPick) {
     return h('div', { class: 'seg' }, options.map(([value, label]) =>
       h('button', { type: 'button', class: value === current ? 'active' : '', disabled: readonly(), onclick: () => onPick(value), text: label })));
@@ -1319,13 +1376,24 @@
 
   const removeButton = (label, disabled, onclick) => h('button', { type: 'button', class: 'icon remove', disabled, title: label, 'aria-label': label, onclick }, icon('close'));
 
-  // What is selected: its name, editable in place, and a button that deletes it.
+  // What is selected, and a button that deletes it if it can be.
   const inspectorHead = (name, trash) => h('div', { class: 'title' }, name,
-    h('button', { type: 'button', class: 'icon', disabled: trash.disabled, title: trash.title, 'aria-label': trash.title, onclick: trash.onclick }, icon('trash')));
+    trash && h('button', { type: 'button', class: 'icon', disabled: trash.disabled, title: trash.title, 'aria-label': trash.title, onclick: trash.onclick }, icon('trash')));
 
   const labelled = (text, control) => h('label', { class: 'labelled' }, h('span', { text }), control);
   const between = (a, b) => h('div', { class: 'between' }, a, h('span', { class: 'arrow', 'aria-hidden': 'true', text: '→' }), b);
   const xy = (p) => [numberInput(p.x, (v) => edit(() => { p.x = round1(v); fitPoint(p); })), numberInput(p.y, (v) => edit(() => { p.y = round1(v); fitPoint(p); }))];
+
+  const headingInput = (p) => numberInput(p.h, (v) => edit(() => { p.h = normDeg(Math.round(v * 10) / 10); fitPoint(p); }), 1);
+
+  // The heading at one end of a path belongs to the pose there. A file can take it from another
+  // point; typing a heading puts it back on the path's own end.
+  const endHeading = (p, key, own) => numberInput(point(p.heading[key]).h, (v) => edit(() => {
+    p.heading[key] = own;
+    const q = point(own);
+    q.h = normDeg(Math.round(v * 10) / 10);
+    fitPoint(q);
+  }), 1);
 
   function renderInspector() {
     const root = $('#inspector');
@@ -1338,17 +1406,19 @@
       const p = point(sel.name);
       if (!p) return setChildren(root);
       const ctrl = isControl(p.name);
-      const uses = roles(p.name), used = uses.map((r) => r.path.name);
-      const inUse = uses.some((r) => !r.interior || r.heading);
       const [x, y] = xy(p);
+      const pathLink = (path) => h('button', { type: 'button', class: 'link', onclick: () => { S.selection = { type: 'path', name: path.name }; renderAll(); }, text: path.name });
+      const list = ctrl ? [] : visits(p.name);
+      const free = !roles(p.name).length;
       setChildren(root,
-        inspectorHead(nameInput(p.name, (v) => m.points.some((q) => q.name === v) || m.paths.some((q) => q.name === v), (v) => renamePoint(p.name, v)),
-          { disabled: readonly() || inUse, title: inUse ? `Can't delete: used by ${used.join(', ')}` : 'Delete point', onclick: () => deletePoint(p.name) }),
-        h('div', { class: 'numbers' }, labelled('X', x), labelled('Y', y),
-          !ctrl && labelled('Heading', numberInput(p.h, (v) => edit(() => { p.h = normDeg(Math.round(v * 10) / 10); fitPoint(p); }), 1))),
-        row('Used by', used.length
-          ? h('div', {}, used.map((n, i) => [i ? ', ' : '', h('button', { type: 'button', class: 'link', onclick: () => { S.selection = { type: 'path', name: n }; renderAll(); }, text: n })]))
-          : h('span', { class: 'muted', text: 'nothing' })));
+        inspectorHead(h('div', { class: 'what', text: ctrl ? 'Control point' : list.length > 1 ? 'Shared position' : 'Position' }),
+          (ctrl || free) && { disabled: readonly(), title: ctrl ? 'Delete control point' : 'Delete position', onclick: () => deletePoint(p.name) }),
+        h('div', { class: 'numbers' }, labelled('X', x), labelled('Y', y), !ctrl && labelled('Heading', headingInput(p))),
+        ctrl && h('div', { class: 'use' }, h('span', {}, 'On ', roles(p.name).map((r, i) => [i ? ', ' : '', pathLink(r.path)]))),
+        list.map((ends) => h('div', { class: 'use' },
+          h('span', {}, ends.length === 1 ? [ends[0].end === 'start' ? 'Start of ' : 'End of ', pathLink(ends[0].path)]
+            : [...ends].sort((a, b) => (a.end === 'end' ? 0 : 1) - (b.end === 'end' ? 0 : 1)).map((x2, i) => [i ? ' → ' : '', pathLink(x2.path)])),
+          list.length > 1 && h('button', { type: 'button', class: 'small', disabled: readonly(), title: 'Give it a position of its own, so it can move separately', onclick: () => detach(p.name, ends), text: 'Detach' }))));
       return;
     }
 
@@ -1361,20 +1431,20 @@
     setChildren(root,
       inspectorHead(nameInput(p.name, (v) => m.paths.some((x) => x.name === v), (v) => renamePath(p.name, v)),
         { disabled: readonly(), title: 'Delete path', onclick: () => deletePath(p.name) }),
-      between(labelled('Start', pointSelect(first, (v) => setEndpoint(p.name, 0, v))), labelled('End', pointSelect(last, (v) => setEndpoint(p.name, 1, v)))),
       hd.mode === 'linear'
-        ? between(labelled('Heading from', pointSelect(hd.from, (v) => edit(() => { p.heading.from = v; }))), labelled('Heading to', pointSelect(hd.to, (v) => edit(() => { p.heading.to = v; }))))
+        ? between(labelled('Start heading', endHeading(p, 'from', first)), labelled('End heading', endHeading(p, 'to', last)))
         : row('Heading', h('button', { type: 'button', class: 'small', disabled: readonly(), onclick: () => makeHeadingLinear(p.name), text: 'Change to linear' })),
       h('hr', { class: 'rule' }),
       h('div', { class: 'section-head' }, h('span', { text: 'Control points' }), addButton('Add control point', readonly(), addControlToSelected)),
-      controls.map((n) => {
+      controls.map((n, i) => {
+        const label = `Control point ${i + 1}`;
         const [x, y] = xy(point(n));
-        x.setAttribute('aria-label', `${n} x`);
-        y.setAttribute('aria-label', `${n} y`);
+        x.setAttribute('aria-label', `${label} x`);
+        y.setAttribute('aria-label', `${label} y`);
         return h('div', { class: 'event' },
           h('div', { class: 'event-head' },
-            h('button', { type: 'button', class: 'link', onclick: () => { S.selection = { type: 'point', name: n }; renderAll(); }, text: n }),
-            removeButton(`Remove ${n}`, readonly(), () => deletePoint(n))),
+            h('button', { type: 'button', class: 'link', onclick: () => { S.selection = { type: 'point', name: n }; renderAll(); }, text: label }),
+            removeButton(`Remove ${label.toLowerCase()}`, readonly(), () => deletePoint(n))),
           h('div', { class: 'event-head' }, h('span', { class: 'muted', text: 'X' }), x, h('span', { class: 'muted', text: 'Y' }), y));
       }),
       hd.mode !== 'default' && headingTargetsSection(p),
@@ -1439,7 +1509,7 @@
           S.config.commands.length ? 'Add event marker' : 'Register a command in your robot code first')),
       markers.map((e) => h('div', { class: 'event' },
         h('div', { class: 'event-head' }, h('span', { class: 'muted', text: 'At' }), pctInput(e.at, (v) => editSteps(() => { e.at = v; }), 'Position, percent'), h('span', { class: 'muted', text: '%' }), remove(e)),
-        commandSelect(e.command, (c) => editSteps(() => { e.command = c; })))),
+        h('div', { class: 'event-head' }, commandSelect(e.command, (c) => editSteps(() => { e.command = c; })), problemIcon(notInCode(e.command.value) && NOT_FOUND)))),
       h('div', { class: 'section-head spaced' }, h('span', { text: 'Speed zones' }),
         addButton('Add speed zone', !ed, () => editSteps(() => { step.events.push({ type: 'zone', from: 0.3, to: 0.6, speed: 0.5 }); }))),
       zones.map((e) => h('div', { class: 'event' },
@@ -1609,31 +1679,27 @@
     if (!dialog.open) dialog.showModal();
   }
 
-  const SETUP_CODE = `// On your robot class. Every auto you draw then gets a red and a blue
-// opmode on the Driver Station.
-public class Robot implements NextRobot, AutoRobot {
+  const SETUP_CODE = `// When your robot is set up for an auto. red is true on the red alliance.
+PathVisualizer.configure(
+        () -> follower,
+        pose -> follower.setPose(pose), // or your own method
+        path -> PedroCommands.follow(follower, path),
+        () -> red);
+PathVisualizer.registerNamedCommand("Intake", intake.run());
 
-    @Override
-    public void initAuto(String auto, boolean red, OpMode opMode) {
-        // ... set up your hardware and follower ...
+// In your opmode, on init. This also sets the robot's start pose:
+Command auto = PathVisualizer.buildAuto("Two Tip");
 
-        AutoBuilder.configure(() -> follower).redAlliance(() -> red);
-        NamedCommands.register("Intake", () -> intake.run());
+// On start:
+auto.schedule();
 
-        follower.setPose(AutoBuilder.startPose(auto));
-    }
-}
-
-// Only if you don't use NextFTC: leave out NextRobot, and add this
-// inside the class. Hardware comes from opMode.hardwareMap.
-@OpModeRegistrar
-public static void autos(OpModeManager manager) {
-    AutoOpModes.with(Robot::new).register(manager);
-}`;
+// In your loop, unless you use NextFTC:
+follower.update();
+Scheduler.execute();`;
 
   function showSetupCode() {
     const dialog = $('#setup');
-    setChildren(dialog, h('h2', { text: 'Add this to your robot class' }), h('pre', { text: SETUP_CODE }),
+    setChildren(dialog, h('h2', { text: 'Run an auto from your code' }), h('pre', { text: SETUP_CODE }),
       h('div', { class: 'actions' }, h('button', { type: 'button', class: 'primary', onclick: () => dialog.close(), text: 'Done' })));
     dialog.showModal();
   }
@@ -1652,7 +1718,7 @@ public static void autos(OpModeManager manager) {
       : installed && note('Now click Sync Now in Android Studio.'));
   }
 
-  const SHORTCUTS = [['P', 'Draw new paths'], ['Esc', 'Stop drawing / deselect'], ['Click', 'Select a path or point'], ['Drag', 'Move a point'],
+  const SHORTCUTS = [['P', 'Draw new paths'], ['Esc', 'Stop drawing / deselect'], ['Click', 'Select a path or point'], ['Drag', 'Move a point; onto another to join them'], ['Alt', 'Drag without snapping'],
     ['Shift', 'Whole inches · free heading'], ['Double-click', 'Add a control point to a path'], ['Space', 'Play the auto'], ['Arrows', 'Nudge the selected point'],
     ['Delete', 'Remove what is selected'], [/^Mac/.test(navigator.platform) ? '⌘Z' : 'Ctrl+Z', 'Undo (Shift: redo)']];
 
@@ -1677,7 +1743,6 @@ public static void autos(OpModeManager manager) {
         await saveSettings({
           drawnAlliance: f.drawnAlliance.value, fieldSize: val('fieldSize'), eventLeadSeconds: val('eventLeadSeconds'),
           robot: { width: val('robotWidth'), length: val('robotLength') },
-          teleops: { red: f.redTeleop.value.trim(), blue: f.blueTeleop.value.trim() },
           motion: set,
           collisions: { ...S.config.settings.collisions, on: f.collisions.checked },
         });
@@ -1694,10 +1759,8 @@ public static void autos(OpModeManager manager) {
             h('button', { type: 'button', onclick: changeProject, text: 'Change project' }))),
         h('div', { class: 'field' }, h('span', { text: 'Dependencies' }), h('div', { id: 'library' })),
         h('div', { id: 'library-note' }),
-        h('h3', { text: 'Alliances' }),
+        h('h3', { text: 'Alliance' }),
         field('Autos are drawn for', choice('drawnAlliance', st.drawnAlliance, [['red', 'Red'], ['blue', 'Blue']])),
-        field('Teleop after red autos', h('input', { type: 'text', name: 'redTeleop', value: st.teleops.red, spellcheck: 'false' })),
-        field('Teleop after blue autos', h('input', { type: 'text', name: 'blueTeleop', value: st.teleops.blue, spellcheck: 'false' })),
         h('h3', { text: 'Field and robot' }),
         field('Robot width (in)', number('robotWidth', st.robot.width)),
         field('Robot length (in)', number('robotLength', st.robot.length)),

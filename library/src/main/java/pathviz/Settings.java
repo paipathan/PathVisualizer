@@ -12,7 +12,6 @@ final class Settings {
     final boolean drawnRed;
     final Symmetry symmetry;
     final double eventLeadSeconds;
-    final String redTeleop, blueTeleop; // null for none
 
     Settings(Map<String, Object> json) {
         Doc doc = new Doc("settings.json", json);
@@ -20,9 +19,6 @@ final class Settings {
         fieldSize = doc.number("fieldSize");
         drawnRed = doc.oneOf("drawnAlliance", "red", "blue").equals("red");
         eventLeadSeconds = doc.number("eventLeadSeconds");
-        Doc teleops = doc.has("teleops") ? doc.object("teleops") : null;
-        redTeleop = teleops == null || teleops.string("red").isEmpty() ? null : teleops.string("red");
-        blueTeleop = teleops == null || teleops.string("blue").isEmpty() ? null : teleops.string("blue");
         switch (doc.oneOf("symmetry", "rotate", "mirrorX", "mirrorY", "none")) {
             case "rotate": symmetry = Symmetry.ROTATE; break;
             case "mirrorX": symmetry = Symmetry.MIRROR_X; break;

@@ -58,21 +58,18 @@ const stripComments = (src) => src.replace(/"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n]
 
 const unescape = (s) => { try { return JSON.parse(`"${s}"`); } catch { return s; } };
 
-// The names passed to NamedCommands.register("..."), and the Foresight numbers playback needs.
+// The names passed to PathVisualizer.registerNamedCommand("...", command), and the Foresight numbers playback needs.
 function scan(project) {
   const commands = new Set();
   const robot = {};
   let usesLibrary = false;
   for (const file of sources(project)) {
     const raw = read(file);
-    if (!raw || !/NamedCommands|AutoBuilder|maxAchievableForwardVelocity/.test(raw)) continue;
+    if (!raw || !/PathVisualizer|maxAchievableForwardVelocity/.test(raw)) continue;
     const src = stripComments(raw);
     if (/import\s+pathviz\./.test(src)) {
-      if (/AutoBuilder\s*\.\s*configure\s*\(/.test(src)) usesLibrary = true;
-      for (const m of src.matchAll(/\bregister\s*\(\s*"((?:\\.|[^"\\])*)"\s*,/g)) {
-        const before = src.slice(0, m.index);
-        if (/NamedCommands\s*\.\s*$/.test(before) || /import\s+static\s+pathviz\.NamedCommands/.test(src)) commands.add(unescape(m[1]));
-      }
+      if (/PathVisualizer\s*\.\s*configure\s*\(/.test(src)) usesLibrary = true;
+      for (const m of src.matchAll(/\bregisterNamedCommand\s*\(\s*"((?:\\.|[^"\\])*)"\s*,/g)) commands.add(unescape(m[1]));
     }
     const N = String.raw`\(?\s*(-?[\d.]+(?:[eE]-?\d+)?)`;
     const num = (key, re) => { const m = re.exec(src); const v = m ? parseFloat(m[1]) : NaN; if (Number.isFinite(v)) robot[key] = v; };
@@ -86,9 +83,27 @@ function scan(project) {
 
 // ---- installing the library ---------------------------------------------------
 
-const JAR = 'pathviz.jar';
-const jarPath = (project) => path.join(project.module, 'libs', JAR);
-const DEPENDENCY = /files\s*\(\s*['"]libs\/pathviz\.jar['"]\s*\)/;
+// It goes in as a small Maven repository in the module's libs folder. Android Studio only shows the
+// library's docs if it knows the source, and it doesn't look for the source of a plain jar.
+const LIBRARY = 'pathviz:pathviz:local';
+const libraryFile = (project, end) => path.join(project.module, 'libs', 'pathviz', 'pathviz', 'local', `pathviz-local${end}`);
+const DEPENDENCY = /['"]pathviz:pathviz:local['"]/;
+const REPOSITORY = /url\s*=?\s*(uri\s*\(\s*)?['"]libs['"]/;
+const POM = `<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0">
+  <modelVersion>4.0.0</modelVersion>
+  <groupId>pathviz</groupId>
+  <artifactId>pathviz</artifactId>
+  <version>local</version>
+</project>
+`;
+// How versions up to 0.1.4 installed it.
+const OLD_JAR = (project) => path.join(project.module, 'libs', 'pathviz.jar');
+const OLD_DEPENDENCY = /files\s*\(\s*['"]libs\/pathviz\.jar['"]\s*\)/;
+
+// The library's files: [where the app has it, where the project gets it].
+const libraryFiles = (project, bundled) => ['.jar', '-sources.jar'].map((end) => [bundled.replace(/\.jar$/, end), libraryFile(project, end)]);
+const sameFile = (a, b) => fs.existsSync(a) && fs.existsSync(b) && fs.readFileSync(a).equals(fs.readFileSync(b));
 
 // What the library runs on. Fresh FTC projects have none of it. `old` matches versions it can't use.
 const NEEDS = [
@@ -125,18 +140,19 @@ function buildFiles(project) {
 
 // -> missing: names of what the build lacks; outdated: names of what is there but too old to use.
 function libraryStatus(project, bundled) {
-  const jar = jarPath(project);
   const build = buildFiles(project);
   const outdated = NEEDS.filter((n) => n.old && n.old.test(build)).map((n) => n.name);
   const missing = NEEDS.filter((n) => !n.has.test(build) && !outdated.includes(n.name)).map((n) => n.name);
-  const installed = fs.existsSync(jar) && DEPENDENCY.test(stripGradle(read(gradleOf(project.module)) || ''));
-  const current = installed && fs.existsSync(bundled) && fs.readFileSync(jar).equals(fs.readFileSync(bundled));
+  const gradle = stripGradle(read(gradleOf(project.module)) || '');
+  const isNew = fs.existsSync(libraryFile(project, '.jar')) && DEPENDENCY.test(gradle) && REPOSITORY.test(gradle);
+  const installed = isNew || (fs.existsSync(OLD_JAR(project)) && OLD_DEPENDENCY.test(gradle));
+  const current = isNew && fs.existsSync(libraryFile(project, '.pom')) && libraryFiles(project, bundled).every(([from, to]) => sameFile(from, to));
   return { installed, current, missing, outdated };
 }
 
-// Copies the jar in, and adds it and whatever it needs to the module's dependencies.
+// Copies the library in, and adds it and whatever it needs to the module's dependencies.
 function installLibrary(project, bundled) {
-  if (!fs.existsSync(bundled)) throw new Error('This copy of the app has no library in it. Run "gradlew vendor" in library/.');
+  if (!libraryFiles(project, bundled).every(([from]) => fs.existsSync(from))) throw new Error('This copy of the app has no library in it. Run "gradlew vendor" in library/.');
   const { missing, outdated } = libraryStatus(project, bundled);
   if (outdated.length) throw new Error(`This project uses an old version of ${outdated.join(' and ')}. Update it to Pedro Pathing 3 and NextFTC v2 first; nothing was changed.`);
   const gradle = gradleOf(project.module);
@@ -144,25 +160,32 @@ function installLibrary(project, bundled) {
   const kts = gradle.endsWith('.kts');
   const eol = src.includes('\r\n') ? '\r\n' : '\n';
   const lines = [];
-  if (!DEPENDENCY.test(stripGradle(src))) lines.push(kts ? `implementation(files("libs/${JAR}"))` : `implementation files('libs/${JAR}')`);
+  const upgraded = src.replace(OLD_DEPENDENCY, kts ? `"${LIBRARY}"` : `'${LIBRARY}'`);
+  if (!DEPENDENCY.test(stripGradle(upgraded))) lines.push(kts ? `implementation("${LIBRARY}")` : `implementation '${LIBRARY}'`);
   for (const n of NEEDS) if (missing.includes(n.name)) for (const d of n.add) lines.push(kts ? `implementation("${d}")` : `implementation '${d}'`);
-  let next = src;
+  let next = upgraded;
   if (lines.length) {
     const added = lines.map((l) => `    ${l}${eol}`).join('');
     // Only a top-level block: buildscript { dependencies { } } is something else.
-    const block = /^dependencies\s*\{[^\n]*\n/m.exec(src);
+    const block = /^dependencies\s*\{[^\n]*\n/m.exec(next);
     next = block
-      ? src.slice(0, block.index + block[0].length) + added + src.slice(block.index + block[0].length)
-      : `${src.replace(/\s*$/, '')}${eol}${eol}dependencies {${eol}${added}}${eol}`;
+      ? next.slice(0, block.index + block[0].length) + added + next.slice(block.index + block[0].length)
+      : `${next.replace(/\s*$/, '')}${eol}${eol}dependencies {${eol}${added}}${eol}`;
   }
-  if (missing.includes('Sloth') && !buildFiles(project).includes('repo.dairy.foundation/releases')) {
-    const at = /^dependencies\s*\{/m.exec(next).index;
-    const maven = kts ? `maven { url = uri("${DAIRY}") }` : `maven { url = '${DAIRY}' }`;
-    next = `${next.slice(0, at)}repositories {${eol}    ${maven}${eol}}${eol}${eol}${next.slice(at)}`;
+  const repositories = [];
+  if (!REPOSITORY.test(stripGradle(src))) repositories.push('libs');
+  if (missing.includes('Sloth') && !buildFiles(project).includes('repo.dairy.foundation/releases')) repositories.push(DAIRY);
+  if (repositories.length) {
+    const block = /^dependencies\s*\{/m.exec(next);
+    const at = block ? block.index : next.length;
+    const added = repositories.map((url) => `    maven { url = ${kts ? `uri("${url}")` : `'${url}'`} }${eol}`).join('');
+    next = `${next.slice(0, at)}repositories {${eol}${added}}${eol}${eol}${next.slice(at)}`;
   }
-  fs.mkdirSync(path.dirname(jarPath(project)), { recursive: true });
-  fs.copyFileSync(bundled, jarPath(project));
+  fs.mkdirSync(path.dirname(libraryFile(project, '')), { recursive: true });
+  for (const [from, to] of libraryFiles(project, bundled)) fs.copyFileSync(from, to);
+  fs.writeFileSync(libraryFile(project, '.pom'), POM);
   if (next !== src) fs.writeFileSync(gradle, next);
+  fs.rmSync(OLD_JAR(project), { force: true });
 }
 
 module.exports = { findProject, dataDir, scan, libraryStatus, installLibrary, stripComments };

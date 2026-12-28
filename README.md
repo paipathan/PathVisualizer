@@ -29,70 +29,127 @@ To build it from this repo instead, install [Node.js](https://nodejs.org) (LTS).
 ## Set up a robot project
 
 1. Open the app and choose the project folder (the one with `TeamCode` in it).
-2. **Settings → Install dependencies**. This copies `pathviz.jar` into `TeamCode/libs` and adds it to
+2. **Settings → Install dependencies**. This copies the library into `TeamCode/libs/pathviz` and adds it to
    `TeamCode/build.gradle`, along with Pedro Pathing 3, Ivy, NextFTC and Sloth if the project doesn't have them.
    Then click **Sync Now** in Android Studio.
-3. In **Settings**, pick the alliance you draw for and enter your teleop names.
-4. Implement `AutoRobot` on your robot class:
+3. In **Settings**, pick the alliance you draw for.
+4. Where your robot gets ready for an auto, tell the library about your follower and commands:
 
 ```java
-public class Robot implements NextRobot, AutoRobot {
+public void initAuto(boolean red) {
+    // ... set up your hardware and follower ...
+
+    PathVisualizer.configure(
+            () -> follower,
+            pose -> follower.setPose(pose), // or your own method, like drivetrain::setPose
+            path -> PedroCommands.follow(follower, path), // or your own follow command
+            () -> red);
+    PathVisualizer.registerNamedCommand("Intake", intake.run());
+    PathVisualizer.registerNamedCommand("Shoot", shooter.shoot());
+}
+```
+
+## Run an auto
+
+`PathVisualizer.buildAuto("Two Tip")` gives you the whole auto as one Ivy command. Nothing runs until
+you schedule it, so the opmode is yours: name it how you like, and run anything else you want next to the auto.
+Build it on init, which takes a moment and reports mistakes, and schedule it on start.
+
+**You don't set the start pose yourself.** `buildAuto` puts the robot at the auto's start pose, and the auto
+does it again as it starts. For an auto that carries on from another one, or runs in teleop, use
+`buildAuto("Two Tip", false)` to leave the pose alone.
+
+**With NextFTC:**
+
+```java
+public abstract class TwoTip extends NextOpMode {
+    private final Command auto;
+
+    protected TwoTip(Robot robot, boolean red) {
+        super(robot, BulkReadHook.INSTANCE);
+        robot.initAuto(red);
+        auto = PathVisualizer.buildAuto("Two Tip");
+    }
+
     @Override
-    public void initAuto(String auto, boolean red, OpMode opMode) {
-        // ... set up your hardware and follower ...
+    public void start() {
+        auto.schedule();
+    }
 
-        AutoBuilder.configure(() -> follower).redAlliance(() -> red);
-        NamedCommands.register("Intake", () -> intake.run());
-        NamedCommands.register("Shoot", () -> shooter.shoot());
+    @NextAutonomous(name = "Two Tip Red")
+    public static class Red extends TwoTip {
+        public Red(Robot robot) { super(robot, true); }
+    }
 
-        follower.setPose(AutoBuilder.startPose(auto));
+    @NextAutonomous(name = "Two Tip Blue")
+    public static class Blue extends TwoTip {
+        public Blue(Robot robot) { super(robot, false); }
     }
 }
 ```
 
-That's all with NextFTC. Every auto you draw is on the Driver Station as 🔴 and 🔵, in the "Path
-Visualizer" group, the next time you install the robot app. There are no opmode files to write.
+NextFTC runs the commands. Update the follower in your robot or drivetrain's `periodic()`.
 
-**Without NextFTC**, leave out `NextRobot` and add this inside the class. The library makes a new robot for
-each run, calls `initAuto`, then `loop()` while the auto runs. `loop()` updates the follower; override it
-if other things need updating too.
+**Without NextFTC**, update the follower and run the commands yourself:
 
 ```java
-@OpModeRegistrar
-public static void autos(OpModeManager manager) {
-    AutoOpModes.with(Robot::new).register(manager);
+@Autonomous(name = "Two Tip Red")
+public class TwoTipRed extends OpMode {
+    private Robot robot;
+    private Command auto;
+
+    @Override
+    public void init() {
+        Scheduler.reset();
+        robot = new Robot(hardwareMap);
+        robot.initAuto(true);
+        auto = PathVisualizer.buildAuto("Two Tip");
+    }
+
+    @Override
+    public void start() {
+        auto.schedule();
+    }
+
+    @Override
+    public void loop() {
+        robot.follower.update();
+        Scheduler.execute();
+        // anything else you want running during the auto
+    }
 }
 ```
 
-To run something between init and start, override `initLoop()`. To write an opmode yourself, call
-`AutoBuilder.buildAuto("Name").schedule()` when it starts.
+The auto is a normal command, so it also works inside your own groups, and `auto.cancel()` stops it.
 
-Commit `TeamCode/libs/pathviz.jar`, `build.gradle` and `TeamCode/src/main/resources/pathviz`, so the
+Commit `TeamCode/libs/pathviz`, `build.gradle` and `TeamCode/src/main/resources/pathviz`, so the
 whole team has them.
 
-### AutoBuilder
+### PathVisualizer
+
+Hover over any of these in Android Studio to see what it does and what each parameter is.
 
 | | |
 |---|---|
-| `configure(() -> follower)` | Call in every opmode's init |
-| `.redAlliance(() -> ...)` | Whether the robot is on red. Required, unless both alliances use the same coordinates |
-| `.followWith(path -> command)` | Use your own command to drive a path, for example one with stall detection |
-| `.resetPoseWith(pose -> ...)` | Make every auto begin by setting the robot's pose to the start pose |
-| `buildAuto("Name")` | The whole auto as a command |
+| `configure(() -> follower, pose -> ..., path -> command, () -> red)` | Your follower, a method that sets the robot's pose, the command that drives a path, and whether the robot is on red. Call it in every opmode's init. The command has to finish by itself at the end of the path; `PedroCommands.follow(follower, path)` from Ivy does |
+| `buildAuto("Name")` | The whole auto as a command, for you to schedule. Sets the start pose |
+| `buildAuto("Name", false)` | The same, without setting the pose |
 | `startPose("Name")` | Where the robot starts, for the current alliance |
 | `autoNames()` | Every auto in the robot app |
 | `path("Name", "Path 1")`, `followPath("Name", "Path 1")` | One path, to use in your own code |
 
 ### Named commands
 
-`NamedCommands.register("Name", () -> command)` makes a command available as a building block. The app
+`PathVisualizer.registerNamedCommand("Name", command)` makes a command available as a building block. The app
 finds these calls in your code and lists the names. It only sees names written as plain strings; add any
 others to `commands` in `pathviz/settings.json`.
 
 - A command used as a **step** has to finish by itself, or the auto waits on it forever.
 - A command on an **event marker** starts while the robot drives. It runs without its requirements, so it
   doesn't cancel the auto, and a later step doesn't cancel it either.
-- An auto that uses a command you haven't registered stops during init with an error listing the names.
+- An auto can use a command any number of times. If it's still running when the auto uses it again, it starts over.
+- Register commands in every opmode's init, after your hardware is set up.
+- An auto that uses a command you haven't registered makes `buildAuto` stop with an error listing the names.
 
 ### Alliances
 
@@ -114,9 +171,7 @@ them again if it changes during init.
 
 - Autos are part of the robot app, so install the app on the robot again after changing one. A Sloth quick
   load isn't enough: it only replaces code.
-- Every auto in the project shows up, finished or not.
-- Drawn autos run through a class that is internal to NextFTC. The library is tested with 0.2.1, 0.3.0 and
-  0.4.0. If a later version breaks it, the Driver Station shows a warning at startup.
+- Opmodes use an auto by its name, so if you rename one in the app, change it in your code too.
 - **Settings → Edit collisions** is where you draw boxes around what the robot shouldn't run into. Paths that
   would hit one, or a wall, are marked in red. It uses the robot size from Settings and only warns; it doesn't change the auto.
 - Playback is an estimate from your Pedro constants; the real robot will differ a little.

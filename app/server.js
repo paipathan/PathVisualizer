@@ -89,6 +89,10 @@ function createApp({ stateDir = path.join(os.homedir(), '.pathviz') } = {}) {
     } catch { return []; }
   };
 
+  const editedAt = (name) => { try { return fs.statSync(autoFile(name)).mtimeMs; } catch { return 0; } };
+  // The last edited first.
+  const newestFirst = () => names().map((name) => [name, editedAt(name)]).sort((a, b) => b[1] - a[1]).map(([name]) => name);
+
   function readAuto(name) {
     let text;
     try { text = fs.readFileSync(autoFile(name), 'utf8'); } catch (e) { if (e instanceof HttpError) throw e; throw new HttpError(404, `There is no auto named ${name}`); }
@@ -197,7 +201,12 @@ function createApp({ stateDir = path.join(os.homedir(), '.pathviz') } = {}) {
         if (locked) throw new HttpError(409, `The alliance can't change while ${locked.name} can't be read.`);
         const texts = redrawn.map((a) => [a.name, F.stringifyAuto(F.mirrorAuto({ ...a, version: F.VERSION }, s))]);
         write(settingsFile(), `${JSON.stringify(s, null, 2)}\n`);
-        for (const [name, text] of texts) { known.set(name, hash(text)); write(autoFile(name), text); }
+        for (const [name, text] of texts) {
+          const file = autoFile(name), edited = fs.statSync(file).mtime;
+          known.set(name, hash(text));
+          write(file, text);
+          fs.utimesSync(file, edited, edited); // redrawing isn't editing, so they stay in the same order
+        }
         if (texts.length) broadcast({ type: 'autos', names: texts.map(([name]) => name) });
         codeKey = JSON.stringify(config());
         return ok(config());
@@ -206,7 +215,7 @@ function createApp({ stateDir = path.join(os.homedir(), '.pathviz') } = {}) {
         dir();
         P.installLibrary(project, JAR);
         return ok(config());
-      case 'GET autos': return ok(names().map(readAuto));
+      case 'GET autos': return ok(newestFirst().map(readAuto));
       case 'POST autos': {
         const body = await readBody(req);
         const name = String(body.name || '').trim();
